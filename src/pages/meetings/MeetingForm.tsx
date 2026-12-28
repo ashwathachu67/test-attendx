@@ -14,6 +14,7 @@ import { MEETING_FORM_STATES } from '../../screens';
 import { AttendanceMethod, Person, Room, meetingById, meetings, people, roomById, rooms } from '../../data';
 import { canCreateMeeting, getMeetingPermissions } from '../../utils/permissions';
 import { CalendarIcon, ClockIcon, ErrorIcon, GroupIcon, LocationIcon } from '../../icons';
+import { RoomFinder } from './RoomFinder';
 
 type Time = { hours: number; minutes: number } | null;
 interface Values {
@@ -48,6 +49,7 @@ const presets: Record<string, Values> = {
 
 const formatDate = (d: string | null) => (d ? new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) : 'Date not set');
 const formatTime = (t: Time) => (t ? `${String(t.hours).padStart(2, '0')}:${String(t.minutes).padStart(2, '0')}` : '--:--');
+type ViewMode = 'form' | 'room-finder' | 'scheduler';
 
 export function MeetingForm() {
     const navigate = useNavigate();
@@ -56,6 +58,7 @@ export function MeetingForm() {
     const [state, setState] = useDemoState(MEETING_FORM_STATES);
     const [v, setV] = useState<Values>(blank);
     const [showCancelDialog, setShowCancelDialog] = useState(false);
+    const [viewMode, setViewMode] = useState<ViewMode>('form');
     const set = <K extends keyof Values>(key: K) => (value: Values[K]) => setV((prev) => ({ ...prev, [key]: value }));
 
     useEffect(() => { setV(presets[state]); }, [state]);
@@ -146,6 +149,15 @@ export function MeetingForm() {
         link: showErrors ? 'Enter a valid link that starts with https://.' : undefined,
     };
 
+    const handleRoomSelect = (roomId: number) => {
+        const room = rooms.find(r => r.id === roomId);
+        set('roomId')(roomId);
+        if (room) {
+            set('building')(room.building);
+        }
+        setViewMode('form');
+    };
+
     return (
         <AppShell>
             <PageHeader
@@ -172,6 +184,52 @@ export function MeetingForm() {
                 )}
             </div>
 
+            {/* View mode switcher */}
+            {!isEdit && (
+                <div style={{ marginBottom: '24px', display: 'flex', gap: '12px' }}>
+                    <Button
+                        caption="Form View"
+                        fill={viewMode === 'form' ? 'solid' : 'outline'}
+                        color="primary"
+                        size="36"
+                        onClick={() => setViewMode('form')}
+                    />
+                    <Button
+                        caption="Room Finder"
+                        fill={viewMode === 'room-finder' ? 'solid' : 'outline'}
+                        color="primary"
+                        size="36"
+                        onClick={() => setViewMode('room-finder')}
+                    />
+                </div>
+            )}
+
+            {viewMode === 'room-finder' && (
+                <RoomFinder
+                    selectedOffice={v.building}
+                    selectedDate={v.date}
+                    startTime={v.start}
+                    endTime={v.end}
+                    capacity={1}
+                    duration={v.start && v.end ? (v.end.hours * 60 + v.end.minutes - v.start.hours * 60 - v.start.minutes) / 60 : 0}
+                    invitees={v.participants}
+                    onOfficeChange={(office) => set('building')(office)}
+                    onRoomSelect={handleRoomSelect}
+                    onDurationChange={(dur) => {
+                        if (v.start) {
+                            const totalMinutes = dur * 60;
+                            const endMinutes = v.start.hours * 60 + v.start.minutes + totalMinutes;
+                            set('end')({ hours: Math.floor(endMinutes / 60), minutes: endMinutes % 60 });
+                        }
+                    }}
+                    onDateChange={(date) => set('date')(date)}
+                    onStartTimeChange={(time) => set('start')(time)}
+                    onEndTimeChange={(time) => set('end')(time)}
+                    selectedRoomId={v.roomId}
+                />
+            )}
+
+            {viewMode === 'form' && (
             <form className="grid grid--form" onSubmit={ (e) => e.preventDefault() } noValidate>
                 <Panel background="surface-main" shadow cx="card">
                     <div className="card__body card__body--lg">
@@ -317,8 +375,9 @@ export function MeetingForm() {
                     )}
                 </div>
             </form>
+             )}
 
-            {showCancelDialog && (
+            {viewMode === 'form' && showCancelDialog && (
                 <Dialog
                     title="Cancel this meeting?"
                     onClose={ () => setShowCancelDialog(false) }

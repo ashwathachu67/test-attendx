@@ -24,7 +24,7 @@ export const CURRENT_USER: User = {
     id: 1,
     name: 'Anna Kowalski',
     email: 'anna.kowalski@epam.com',
-    role: 'Admin', 
+    role: 'Employee', 
 };
 
 export interface Person {
@@ -160,6 +160,14 @@ export const meetings: Meeting[] = [
     { id: 107, title: 'Retrospective', date: 'Mon, 21 Dec', start: '16:00', end: '17:00', roomId: 7, type: 'In person', host: 1, participantIds: [1, 2, 3, 5], status: 'Completed', attendanceMethod: 'Dynamic QR', phase: 'Attendance Finalized', attendanceConfig: { method: 'Dynamic QR', windowMinutes: 15, buildingId: 'hq-south', buildingRadius: 100, requireLocation: true } },
     { id: 108, title: 'Vendor call', date: 'Mon, 21 Dec', start: '11:30', end: '12:00', roomId: null, type: 'Online', host: 11, participantIds: [11, 10], status: 'Cancelled', attendanceMethod: 'None' },
     { id: 109, title: 'Hiring panel - Backend', date: 'Fri, 25 Dec', start: '10:00', end: '11:00', roomId: 2, type: 'In person', host: 4, participantIds: [4, 9], status: 'Draft', attendanceMethod: 'Static QR', attendanceConfig: { method: 'Static QR', windowMinutes: 15, buildingId: 'hq-north', buildingRadius: 100, requireLocation: true } },
+
+    // January 1st meetings
+    { id: 201, title: 'New Year Kickoff', date: 'Thu, 1 Jan', start: '09:00', end: '10:00', roomId: 1, type: 'In person', host: 1, participantIds: [1, 2, 3], status: 'Scheduled', attendanceMethod: 'Static QR', phase: 'Not Started', staticQRCode: 'MTG-201-STATIC-1735718400000', attendanceConfig: { method: 'Static QR', windowMinutes: 15, buildingId: 'hq-north', buildingRadius: 100, requireLocation: true } },
+    { id: 202, title: 'Q1 Planning Session', date: 'Thu, 1 Jan', start: '10:30', end: '12:00', roomId: 2, type: 'Hybrid', host: 3, participantIds: [3, 4, 5, 6], status: 'Scheduled', attendanceMethod: 'Dynamic QR', phase: 'Not Started', attendanceConfig: { method: 'Dynamic QR', windowMinutes: 20, buildingId: 'hq-north', buildingRadius: 100, requireLocation: true } },
+    { id: 203, title: 'Team Lunch', date: 'Thu, 1 Jan', start: '12:00', end: '13:00', roomId: 4, type: 'In person', host: 1, participantIds: [1, 2, 3, 4, 5, 6], status: 'Scheduled', attendanceMethod: 'None' },
+    { id: 204, title: 'Strategy Review', date: 'Thu, 1 Jan', start: '14:00', end: '15:30', roomId: 1, type: 'Hybrid', host: 11, participantIds: [11, 1, 2, 3], status: 'Scheduled', attendanceMethod: 'Static QR', phase: 'Not Started', staticQRCode: 'MTG-204-STATIC-1735736400000', attendanceConfig: { method: 'Static QR', windowMinutes: 15, buildingId: 'hq-north', buildingRadius: 100, requireLocation: true } },
+    { id: 205, title: 'Tech Talk: AI Trends', date: 'Thu, 1 Jan', start: '16:00', end: '17:00', roomId: 3, type: 'Hybrid', host: 4, participantIds: [4, 7, 8, 9], status: 'Scheduled', attendanceMethod: 'None' },
+
 ];
 
 export const qrSessions: QRSession[] = [
