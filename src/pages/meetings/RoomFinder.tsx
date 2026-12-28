@@ -37,7 +37,6 @@ export function RoomFinder({
     onEndTimeChange,
     selectedRoomId,
 }: RoomFinderProps) {
-    const [endDate, setEndDate] = useState<string | null>(selectedDate);
     const [searchQuery, setSearchQuery] = useState('');
     const [minCapacity, setMinCapacity] = useState<number | null>(null);
     const [selectedEquipment, setSelectedEquipment] = useState<string[]>([]);
@@ -294,22 +293,15 @@ export function RoomFinder({
 
                             <div>
                                 <Text size="24" fontSize="12" lineHeight="18" fontWeight="600" color="secondary">
-                                    DATES
+                                    DATE
                                 </Text>
-                                <div style={{ marginTop: '8px', display: 'flex', gap: '8px' }}>
+                                <div style={{ marginTop: '8px' }}>
                                     <DatePicker
                                         value={selectedDate}
                                         onValueChange={onDateChange}
                                         format="MMM D, YYYY"
                                         size="30"
-                                        placeholder="Start date"
-                                    />
-                                    <DatePicker
-                                        value={endDate}
-                                        onValueChange={setEndDate}
-                                        format="MMM D, YYYY"
-                                        size="30"
-                                        placeholder="End date"
+                                        placeholder="Select date"
                                     />
                                 </div>
                             </div>
