@@ -35,7 +35,22 @@ function serial<T>(task: () => Promise<T>): Promise<T> {
 
 function watch() {
     stopWatching?.();
-    stopWatching = backend!.watch(() => { void refresh(); });
+    const stopBackend = backend!.watch(() => { void refresh(); });
+    // Browsers slow the timers of tabs nobody is looking at, so a tab left in the background can be minutes behind.
+    // Check straight away when it comes back instead of waiting for the next poll.
+    const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
+    const hasDom = typeof document !== 'undefined' && typeof window !== 'undefined';
+    if (hasDom) {
+        document.addEventListener('visibilitychange', onVisible);
+        window.addEventListener('focus', onVisible);
+    }
+    stopWatching = () => {
+        stopBackend();
+        if (hasDom) {
+            document.removeEventListener('visibilitychange', onVisible);
+            window.removeEventListener('focus', onVisible);
+        }
+    };
 }
 
 /** Makes sure what we hold is usable: creates the demo data when the store is empty, or replaces an old unreadable copy. */
@@ -108,6 +123,15 @@ function refresh(): Promise<void> {
         } catch { /* backend unreachable: keep what we have, the next change check tries again */ }
     });
 }
+
+/**
+ * Reads the latest data from the store right now and resolves once this tab has it. Use it before showing someone a
+ * fresh view (signing in as another user) so nothing depends on the poll having caught up.
+ */
+export const syncDb = (): Promise<void> => {
+    current(); // make sure there is a backend to ask, even if initDb was never called (tests)
+    return refresh();
+};
 
 /**
  * Apply a change atomically. The mutator receives a deep copy and returns a value; if it throws, nothing is saved.

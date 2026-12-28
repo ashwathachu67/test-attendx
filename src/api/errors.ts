@@ -1,4 +1,5 @@
-export type ApiErrorCode = 'NOT_FOUND' | 'FORBIDDEN' | 'VALIDATION' | 'CONFLICT' | 'INVALID_STATE' | 'UNAVAILABLE';
+/** UNAUTHENTICATED: nobody is signed in (or the session is no longer valid), or the sign-in details were wrong. */
+export type ApiErrorCode = 'UNAUTHENTICATED' | 'NOT_FOUND' | 'FORBIDDEN' | 'VALIDATION' | 'CONFLICT' | 'INVALID_STATE' | 'UNAVAILABLE';
 
 /** Shape of every failure the API can raise. UI code switches on `code`, never on the message. */
 export class ApiError<D = unknown> extends Error {

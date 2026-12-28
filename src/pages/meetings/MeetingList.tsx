@@ -8,10 +8,11 @@ import { PageHeader } from '../../ui/PageHeader';
 import { EmptyState, SkeletonRows } from '../../ui/States';
 import { QueryView } from '../../ui/QueryView';
 import { Field } from '../../ui/FormKit';
-import { MeetingStatusIndicator, ParticipantStack } from '../../ui/Bits';
+import { MeetingStatusIndicator } from '../../ui/Bits';
 import { CancelMeetingDialog } from '../../ui/CancelMeetingDialog';
 import { downloadCsv } from '../../ui/csv';
 import { useCurrentUser } from '../../state/CurrentUser';
+import { COMPACT_LIST_QUERY, useMediaQuery } from '../../state/useMediaQuery';
 import { useNow } from '../../state/useNow';
 import { useNotify } from '../../state/useNotify';
 import { useMeetingsData } from './useMeetingsData';
@@ -80,11 +81,55 @@ function Toolbar(props: {
     );
 }
 
+const titleOf = (m: Meeting) => m.title || 'Untitled draft';
+const typeAndHost = (r: Row, userId: number) => `${r.meeting.type}${r.meeting.host !== userId && r.host ? ` · ${r.host.name}` : ''}`;
+const openPath = (m: Meeting) => (m.status === 'Draft' ? `/meetings/${m.id}/edit` : `/meetings/${m.id}`);
+
+/** The "..." menu of a meeting you may change: edit and cancel. Nothing is rendered when you can do neither. */
+function RowMenu({ r, user, now, onEdit, onCancel }: { r: Row; user: Person; now: Date; onEdit: (m: Meeting) => void; onCancel: (m: Meeting) => void }) {
+    const f = meetingFlags(r.meeting, user, now);
+    if (!f.canEdit && !f.canCancel) return null;
+    const draft = r.meeting.status === 'Draft';
+    return (
+        <Dropdown
+            placement="bottom-end"
+            renderTarget={ (p) => <IconButton icon={ MoreIcon } color="secondary" rawProps={ { 'aria-label': `Actions for ${r.meeting.title || 'draft'}` } } { ...p } /> }
+            renderBody={ (p) => (
+                <DropdownMenuBody { ...p }>
+                    {f.canEdit && <DropdownMenuButton caption={ draft ? 'Edit draft' : 'Edit' } icon={ EditIcon } onClick={ () => onEdit(r.meeting) } />}
+                    {f.canEdit && f.canCancel && <DropdownMenuSplitter />}
+                    {f.canCancel && <DropdownMenuButton caption={ draft ? 'Discard draft' : 'Cancel meeting' } icon={ DeleteIcon } onClick={ () => onCancel(r.meeting) } />}
+                </DropdownMenuBody>
+            ) }
+        />
+    );
+}
+
+/** The phone version of the table: one tappable card per meeting, with everything the table columns showed. */
+function MeetingCards({ rows, user, onOpen, menu }: { rows: Row[]; user: Person; onOpen: (m: Meeting) => void; menu: (r: Row) => React.ReactNode }) {
+    return (
+        <ul className="mcards" aria-label="Meetings">
+            {rows.map((r) => (
+                <li key={ r.meeting.id } className="mcard">
+                    <button type="button" className="mcard__main" onClick={ () => onOpen(r.meeting) }>
+                        <span className="mcard__title">{titleOf(r.meeting)}</span>
+                        <span className="mcard__line">{formatDate(r.meeting.date)}, {r.meeting.start}-{r.meeting.end}</span>
+                        <span className="mcard__line mcard__line--muted">{r.room?.name ?? 'No room'} · {typeAndHost(r, user.id)}</span>
+                        <span className="mcard__status"><MeetingStatusIndicator status={ r.status } /></span>
+                    </button>
+                    <div className="mcard__menu">{menu(r)}</div>
+                </li>
+            ))}
+        </ul>
+    );
+}
+
 function ListContent({ data }: { data: MeetingsData }) {
     const navigate = useNavigate();
     const notify = useNotify();
     const now = useNow(30_000);
     const { user } = useCurrentUser();
+    const compact = useMediaQuery(COMPACT_LIST_QUERY);
     const [params, setParams] = useSearchParams();
     const tab: Tab = isTab(params.get('tab')) ? (params.get('tab') as Tab) : 'upcoming';
     const setTab = (t: string) => setParams((p) => { const n = new URLSearchParams(p); n.set('tab', t); return n; }, { replace: true });
@@ -158,44 +203,28 @@ function ListContent({ data }: { data: MeetingsData }) {
     const dataSource = useArrayDataSource<Row, number, Record<string, any>>({ items: pageRows, getId: (r) => r.meeting.id }, [pageRows]);
     // Sorting and paging are done above on the full result set, so the view must keep the order it is given.
     const view = dataSource.useView(tableState, setTableState, {
-        getRowOptions: (r) => ({ checkbox: { isVisible: false }, onClick: () => navigate(r.meeting.status === 'Draft' ? `/meetings/${r.meeting.id}/edit` : `/meetings/${r.meeting.id}`) }),
+        getRowOptions: (r) => ({ checkbox: { isVisible: false }, onClick: () => navigate(openPath(r.meeting)) }),
         sortBy: () => 0,
     });
+
+    const rowMenu = (r: Row) => <RowMenu r={ r } user={ user } now={ now } onEdit={ (m) => navigate(`/meetings/${m.id}/edit`) } onCancel={ setCancelTarget } />;
 
     const columns: DataColumnProps<Row>[] = useMemo(() => [
         {
             key: 'title', alignSelf: 'center', caption: 'Meeting', grow: 1, width: 280, isSortable: true, fix: 'left',
             render: (r) => (
                 <div className="cell-stack">
-                    <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">{r.meeting.title || 'Untitled draft'}</Text>
-                    <Text size="none" fontSize="12" lineHeight="18" color="secondary">{r.meeting.type}{r.meeting.host !== user.id && r.host ? ` · ${r.host.name}` : ''}</Text>
+                    <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">{titleOf(r.meeting)}</Text>
+                    <Text size="none" fontSize="12" lineHeight="18" color="secondary">{typeAndHost(r, user.id)}</Text>
                 </div>
             ),
         },
         { key: 'when', alignSelf: 'center', caption: 'Date and time', width: 210, isSortable: true, render: (r) => <Text size="none" fontSize="14" lineHeight="18">{formatDate(r.meeting.date)}, {r.meeting.start}-{r.meeting.end}</Text> },
         { key: 'room', alignSelf: 'center', caption: 'Room', width: 130, render: (r) => <Text size="none" fontSize="14" lineHeight="18" color={ r.room ? 'primary' : 'tertiary' }>{r.room?.name ?? 'No room'}</Text> },
-        { key: 'people', alignSelf: 'center', caption: 'Participants', width: 150, render: (r) => <ParticipantStack people={ r.people } /> },
         { key: 'status', alignSelf: 'center', caption: 'Status', width: 140, isSortable: true, render: (r) => <MeetingStatusIndicator status={ r.status } /> },
         {
             key: 'actions', width: 54, fix: 'right', alignSelf: 'center', allowResizing: false,
-            render: (r) => {
-                const f = meetingFlags(r.meeting, user, now);
-                if (!f.canEdit && !f.canCancel) return null;
-                const draft = r.meeting.status === 'Draft';
-                return (
-                    <Dropdown
-                        placement="bottom-end"
-                        renderTarget={ (p) => <IconButton icon={ MoreIcon } color="secondary" rawProps={ { 'aria-label': `Actions for ${r.meeting.title || 'draft'}` } } { ...p } /> }
-                        renderBody={ (p) => (
-                            <DropdownMenuBody { ...p }>
-                                {f.canEdit && <DropdownMenuButton caption={ draft ? 'Edit draft' : 'Edit' } icon={ EditIcon } onClick={ () => navigate(`/meetings/${r.meeting.id}/edit`) } />}
-                                {f.canEdit && f.canCancel && <DropdownMenuSplitter />}
-                                {f.canCancel && <DropdownMenuButton caption={ draft ? 'Discard draft' : 'Cancel meeting' } icon={ DeleteIcon } onClick={ () => setCancelTarget(r.meeting) } />}
-                            </DropdownMenuBody>
-                        ) }
-                    />
-                );
-            },
+            render: (r) => <RowMenu r={ r } user={ user } now={ now } onEdit={ (m) => navigate(`/meetings/${m.id}/edit`) } onCancel={ setCancelTarget } />,
         },
     ], [navigate, user, now]);
 
@@ -278,9 +307,13 @@ function ListContent({ data }: { data: MeetingsData }) {
                     )
                 ) : (
                     <>
-                        <div className="table-wrap" style={ { height: pageRows.length * 48 + 60 } }>
-                            <DataTable { ...view.getListProps() } getRows={ view.getVisibleRows } value={ tableState } onValueChange={ setTableState } columns={ columns } headerTextCase="upper" size="48" border={ false } showColumnsConfig={ false } />
-                        </div>
+                        {compact ? (
+                            <MeetingCards rows={ pageRows } user={ user } onOpen={ (m) => navigate(openPath(m)) } menu={ rowMenu } />
+                        ) : (
+                            <div className="table-wrap" style={ { height: pageRows.length * 48 + 60 } }>
+                                <DataTable { ...view.getListProps() } getRows={ view.getVisibleRows } value={ tableState } onValueChange={ setTableState } columns={ columns } headerTextCase="upper" size="48" border={ false } showColumnsConfig={ false } />
+                            </div>
+                        )}
                         <div className="table-foot">
                             <Text size="none" fontSize="14" lineHeight="18" color="secondary" rawProps={ { 'aria-live': 'polite' } }>Showing {showing} of {tabRows.length}</Text>
                             {totalPages > 1 && <Paginator value={ safePage } onValueChange={ setPage } totalPages={ totalPages } size="30" />}
@@ -312,7 +345,7 @@ export function MeetingList() {
                 skeleton={ (
                     <>
                         <PageHeader title="Meetings" subtitle="Everything you host or are invited to." />
-                        <Panel background="surface-main" shadow cx="card"><SkeletonRows rows={ 7 } cols={ 5 } /></Panel>
+                        <Panel background="surface-main" shadow cx="card"><SkeletonRows rows={ 7 } cols={ 4 } /></Panel>
                     </>
                 ) }
             >

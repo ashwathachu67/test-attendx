@@ -5,7 +5,7 @@ import { AppShell } from '../../ui/AppShell';
 import { PageHeader } from '../../ui/PageHeader';
 import { QueryView } from '../../ui/QueryView';
 import { EmptyState, SectionSpinner, SkeletonCard } from '../../ui/States';
-import { Field } from '../../ui/FormKit';
+import { Field, htmlInput } from '../../ui/FormKit';
 import { ErrorAlertLine, SuccessAlertLine, WarningAlertLine } from '../../ui/Alerts';
 import { QrScanner } from '../../ui/QrScanner';
 import type { ScannerProblem } from '../../ui/QrScanner';
@@ -15,6 +15,7 @@ import { errorMessage } from '../../api/errors';
 import { attendanceTone } from '../../domain/attendance';
 import { scanAvailability, staticWindow } from '../../domain/meetingFlow';
 import type { ScanAvailability } from '../../domain/meetingFlow';
+import { extractCode, parseShortCode } from '../../domain/qr';
 import { formatClock, formatDate } from '../../domain/time';
 import { getDeviceLocation } from '../../state/location';
 import { useCurrentUser } from '../../state/CurrentUser';
@@ -69,6 +70,8 @@ function ScanFlow({ ctx }: { ctx: ScanContext }) {
     const [problem, setProblem] = useState<ScannerProblem | null>(null);
     const [manual, setManual] = useState('');
     const [manualError, setManualError] = useState<string | undefined>();
+    /** The last attempt was a typed 6-digit code rather than a scanned QR, which changes what a rejection should say. */
+    const [byCode, setByCode] = useState(false);
     const submitting = useRef(false);
     const linkHandled = useRef(false);
 
@@ -82,6 +85,7 @@ function ScanFlow({ ctx }: { ctx: ScanContext }) {
         setCameraOn(false);
         setFailure(null);
         setResult(null);
+        setByCode(!!parseShortCode(extractCode(text)));
         try {
             let location: ScanLocation = null;
             if (cfg?.requireLocation) {
@@ -127,7 +131,7 @@ function ScanFlow({ ctx }: { ctx: ScanContext }) {
 
     const submitManual = () => {
         if (!manual.trim()) {
-            setManualError('Enter the code or paste the scan link.');
+            setManualError('Enter the 6-digit code shown by the host.');
             return;
         }
         setManualError(undefined);
@@ -217,13 +221,21 @@ function ScanFlow({ ctx }: { ctx: ScanContext }) {
                         />
                     )}
                     {problem && <WarningAlertLine>{problemText[problem]}</WarningAlertLine>}
-                    <div className="divider-text">or enter the code</div>
+                    <div className="divider-text">or enter the check-in code</div>
                     <form onSubmit={ (e) => { e.preventDefault(); submitManual(); } } className="scan__manual" noValidate>
-                        <Field label="Enter the code or paste the scan link" htmlFor="scan-code" error={ manualError }>
-                            <TextInput id="scan-code" value={ manual } onValueChange={ (v) => { setManual(v ?? ''); setManualError(undefined); } } placeholder="MTG-102-STATIC-..." isInvalid={ !!manualError } />
+                        <Field label="Check-in code" htmlFor="scan-code" error={ manualError }>
+                            <TextInput
+                                id="scan-code"
+                                value={ manual }
+                                onValueChange={ (v) => { setManual(v ?? ''); setManualError(undefined); } }
+                                placeholder="123 456"
+                                isInvalid={ !!manualError }
+                                renderInput={ htmlInput({ autoComplete: 'off', inputMode: 'numeric', autoCapitalize: 'none', spellCheck: false }) }
+                            />
                         </Field>
-                        <Button caption="Submit code" color="primary" rawProps={ { type: 'submit' } } />
+                        <Button caption="Check in" color="primary" rawProps={ { type: 'submit' } } />
                     </form>
+                    <Text size="none" fontSize="12" lineHeight="18" color="secondary">The 6-digit code is shown by the host next to the QR code. You can also paste the scan link here.</Text>
                 </div>
             </>
         );
@@ -258,7 +270,7 @@ function ScanFlow({ ctx }: { ctx: ScanContext }) {
 
                         {stage === 'locating' && <SectionSpinner label="Checking your location..." />}
                         {stage === 'validating' && <SectionSpinner label="Validating attendance..." />}
-                        {stage === 'result' && result && <Outcome res={ result } ctx={ ctx } onRetry={ reset } onMeeting={ goMeeting } onDashboard={ () => navigate('/dashboard') } />}
+                        {stage === 'result' && result && <Outcome res={ result } ctx={ ctx } byCode={ byCode } onRetry={ reset } onMeeting={ goMeeting } onDashboard={ () => navigate('/dashboard') } />}
                         {stage === 'failed' && (
                             <div className="scan__result" role="alert">
                                 <ErrorAlertLine>{failure}</ErrorAlertLine>
@@ -295,7 +307,7 @@ function Unavailable({ reason, ctx, hasEntry, onBack }: { reason: Extract<ScanAv
     return <EmptyState compact icon={ c.icon } title={ c.title } description={ c.description } actionLabel="Back to meeting" onAction={ onBack } />;
 }
 
-function Outcome({ res, ctx, onRetry, onMeeting, onDashboard }: { res: ScanResult; ctx: ScanContext; onRetry: () => void; onMeeting: () => void; onDashboard: () => void }) {
+function Outcome({ res, ctx, byCode, onRetry, onMeeting, onDashboard }: { res: ScanResult; ctx: ScanContext; byCode: boolean; onRetry: () => void; onMeeting: () => void; onDashboard: () => void }) {
     const { meeting, building } = ctx;
     const ref = useRef<HTMLDivElement>(null);
     useEffect(() => { ref.current?.focus(); }, []);
@@ -356,7 +368,11 @@ function Outcome({ res, ctx, onRetry, onMeeting, onDashboard }: { res: ScanResul
             case 'expired':
                 return (
                     <>
-                        <ErrorAlertLine>This QR code has expired. The code changes every few seconds, so scan the one currently on the organizer's screen or ask them to generate a new code.</ErrorAlertLine>
+                        <ErrorAlertLine>
+                            {byCode
+                                ? 'That code has expired. The code on the organizer\'s screen changes every 30 seconds, so enter the one shown now.'
+                                : 'This QR code has expired. The code changes every few seconds, so scan the one currently on the organizer\'s screen or ask them to generate a new code.'}
+                        </ErrorAlertLine>
                         <div className="scan__actions">
                             <Button caption="Try again" color="primary" onClick={ onRetry } />
                             <Button caption="Back to meeting" fill="outline" color="secondary" onClick={ onMeeting } />
@@ -366,7 +382,9 @@ function Outcome({ res, ctx, onRetry, onMeeting, onDashboard }: { res: ScanResul
             case 'invalid':
                 return (
                     <>
-                        <ErrorAlertLine>Invalid QR code. Please scan the correct code displayed by the organizer for this meeting.</ErrorAlertLine>
+                        <ErrorAlertLine>
+                            {byCode ? 'That code is not correct. Check the 6-digit code on the organizer\'s screen and try again.' : 'Invalid QR code. Please scan the correct code displayed by the organizer for this meeting.'}
+                        </ErrorAlertLine>
                         <div className="scan__actions">
                             <Button caption="Try again" color="primary" onClick={ onRetry } />
                             <Button caption="Back to meeting" fill="outline" color="secondary" onClick={ onMeeting } />

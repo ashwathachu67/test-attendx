@@ -31,3 +31,34 @@ export function extractCode(text: string): string {
 /** Rotating codes are issued every 3 s and stay redeemable for 10 s (see er-diagram.md). */
 export const QR_ROTATION_SECONDS = 3;
 export const QR_TTL_MS = 10_000;
+
+// ---- short check-in codes ---------------------------------------------------------------------------------------
+// The second way to check in: 6 digits shown next to the QR code that people type instead of scanning. A rotating QR
+// that changes every 3 s is no use to someone reading digits off a screen, so a dynamic session's short code changes
+// every 30 s and stays redeemable for 60 s after it was issued (30 s on screen, then 30 s of grace).
+
+export const SHORT_CODE_LENGTH = 6;
+export const SHORT_CODE_ROTATION_SECONDS = 30;
+export const SHORT_CODE_TTL_MS = 60_000;
+
+/** A random 6-digit code that is not in `avoid`. Rejection sampling keeps every code equally likely. */
+export function makeShortCode(avoid: string[] = []): string {
+    const space = 10 ** SHORT_CODE_LENGTH;
+    const limit = Math.floor(2 ** 32 / space) * space;
+    const buf = new Uint32Array(1);
+    for (;;) {
+        crypto.getRandomValues(buf);
+        if (buf[0] >= limit) continue;
+        const code = String(buf[0] % space).padStart(SHORT_CODE_LENGTH, '0');
+        if (!avoid.includes(code)) return code;
+    }
+}
+
+/** The 6 digits in what someone typed ("482913", "482 913" or "482-913"), or null when it is not a short code. */
+export function parseShortCode(raw: string): string | null {
+    const m = /^(\d{3})[\s-]?(\d{3})$/.exec(raw.trim());
+    return m ? `${m[1]}${m[2]}` : null;
+}
+
+/** "482913" -> "482 913", the way it is shown. */
+export const formatShortCode = (code: string): string => `${code.slice(0, 3)} ${code.slice(3)}`;

@@ -61,8 +61,12 @@ export function createMemoryDb(): Handler {
     };
 
     const debug = (res: Res, path: string) => {
-        const { rev, state } = snapshot;
-        if (!state) return send(res, 200, { rev, empty: true, note: 'Nothing stored yet. Open the app once so it can create the demo data.' }, true);
+        const { rev, state: stored } = snapshot;
+        if (!stored) return send(res, 200, { rev, empty: true, note: 'Nothing stored yet. Open the app once so it can create the demo data.' }, true);
+        // The viewer is for looking at data, so it does not print password hashes (the app itself still reads them from /api/db).
+        const state: State = Array.isArray(stored.credentials)
+            ? { ...stored, credentials: (stored.credentials as State[]).map((c) => ({ ...c, salt: '(hidden)', hash: '(hidden)' })) }
+            : stored;
         const tables = Object.keys(state).filter((k) => Array.isArray(state[k]));
         if (path === '/debug/db') {
             return send(res, 200, { rev, counts: Object.fromEntries(tables.map((k) => [k, (state[k] as unknown[]).length])), state }, true);

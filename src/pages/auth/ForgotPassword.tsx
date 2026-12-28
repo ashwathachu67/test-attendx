@@ -14,8 +14,8 @@ export function ForgotPassword() {
 
     useEffect(() => {
         if (state === 'empty') setEmail('');
-        else if (state === 'error') setEmail('anna.kowalski.epam.com');
-        else setEmail('anna.kowalski@epam.com');
+        else if (state === 'error') setEmail('amirta.varshini.epam.com');
+        else setEmail('amirta.varshini@epam.com');
     }, [state]);
 
     const sent = state === 'sent';

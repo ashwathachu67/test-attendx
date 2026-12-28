@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { reconcile } from './attendance';
-import { extractCode, makeQrCode, parseQrCode } from './qr';
+import { extractCode, formatShortCode, makeQrCode, makeShortCode, parseQrCode, parseShortCode } from './qr';
 import { meetingFlags, scanAvailability, staticQrState } from './meetingFlow';
 import { roomConflicts, validateMeeting, validateRoom } from './validation';
 import { distanceMeters } from './geo';
@@ -14,7 +14,7 @@ const meeting = (patch: Partial<Meeting> = {}): Meeting => ({
     id: 1, title: 'Sync', date: '2026-12-28', start: '10:00', end: '11:00', roomId: 1, link: '', type: 'In person', host: 1, participantIds: [1, 2],
     responses: { 1: 'Accepted', 2: 'Pending' }, status: 'Scheduled', agenda: '', reminder: true, attendanceMethod: 'Static QR',
     attendanceConfig: { windowMinutes: 15, buildingId: 'hq-north', buildingRadius: 100, requireLocation: true }, phase: 'Not Started',
-    staticQRCode: 'MTG-1-STATIC-1', cancelNote: null, createdAt: '', updatedAt: '', ...patch,
+    staticQRCode: 'MTG-1-STATIC-1', staticShortCode: '123456', cancelNote: null, createdAt: '', updatedAt: '', ...patch,
 });
 
 const at = (h: number, m = 0) => new Date(2026, 11, 28, h, m);
@@ -49,6 +49,50 @@ describe('qr codes', () => {
 
     it('generates unguessable-ish distinct codes', () => {
         expect(makeQrCode(1, 'ENTRY', 5)).not.toBe(makeQrCode(1, 'ENTRY', 5));
+    });
+});
+
+describe('short check-in codes', () => {
+    it('are six digits and avoid codes already in use', () => {
+        for (let i = 0; i < 200; i++) expect(makeShortCode()).toMatch(/^\d{6}$/);
+        const draws = [123_456, 654_321];
+        const spy = vi.spyOn(crypto, 'getRandomValues').mockImplementation(((a: Uint32Array) => { a[0] = draws.shift()!; return a; }) as never);
+        try {
+            expect(makeShortCode(['123456'])).toBe('654321');
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('are drawn without modulo bias: a draw from the uneven tail is thrown away', () => {
+        // 2^32 is not a multiple of 10^6, so the last 967,296 values would make small codes slightly likelier.
+        const draws = [4_294_967_295, 4_294_000_000, 4_293_999_999];
+        const spy = vi.spyOn(crypto, 'getRandomValues').mockImplementation(((a: Uint32Array) => { a[0] = draws.shift()!; return a; }) as never);
+        try {
+            expect(makeShortCode()).toBe('999999'); // 4,293,999,999 % 1,000,000
+            expect(draws).toEqual([]); // the two values from the tail were consumed and rejected
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('keep their leading zeros', () => {
+        const spy = vi.spyOn(crypto, 'getRandomValues').mockImplementation(((a: Uint32Array) => { a[0] = 42; return a; }) as never);
+        try {
+            expect(makeShortCode()).toBe('000042');
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
+    it('are read from what people type: digits with an optional space or dash, nothing else', () => {
+        ['482913', '482 913', '482-913', '  482913  '].forEach((t) => expect(parseShortCode(t)).toBe('482913'));
+        ['48291', '4829134', '482 91', '48a913', '', 'MTG-101-ENTRY-1-aa', '482--913', '4 829 13'].forEach((t) => expect(parseShortCode(t)).toBeNull());
+        expect(parseShortCode(extractCode('https://x.test/#/meetings/1/scan?code=482913'))).toBe('482913');
+    });
+
+    it('are shown in two groups of three', () => {
+        expect(formatShortCode('048291')).toBe('048 291');
     });
 });
 

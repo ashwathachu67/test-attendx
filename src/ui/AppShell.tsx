@@ -7,7 +7,7 @@ import { avatarUrl } from './avatar';
 import { DevTools } from './DevTools';
 import { Reminders } from './Reminders';
 import { useCurrentUser } from '../state/CurrentUser';
-import { CalendarIcon, PersonIcon, SettingsIcon } from '../icons';
+import { CalendarIcon, LockIcon, PersonIcon, SettingsIcon } from '../icons';
 
 interface NavLink { id: string; caption: string; path: string }
 
@@ -21,7 +21,7 @@ const links: NavLink[] = [
 export function AppShell({ children }: { children: React.ReactNode }) {
     const navigate = useNavigate();
     const { pathname } = useLocation();
-    const { user } = useCurrentUser();
+    const { user, signOut } = useCurrentUser();
     const [devOpen, setDevOpen] = useState(false);
 
     const isActive = (l: NavLink) => pathname === l.path || pathname.startsWith(`${l.path}/`);
@@ -75,7 +75,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                                 <Text size="none" fontSize="12" lineHeight="18" color="secondary">{user.email}</Text>
                                 <Badge caption={ user.role } size="18" color={ user.role === 'Admin' ? 'warning' : 'info' } fill="outline" />
                             </div>
-                            <DropdownMenuButton caption="Switch user and developer tools" icon={ SettingsIcon } onClick={ () => { setDevOpen(true); props.onClose?.(); } } />
+                            <DropdownMenuButton caption="Developer tools" icon={ SettingsIcon } onClick={ () => { setDevOpen(true); props.onClose?.(); } } />
+                            <DropdownMenuButton caption="Sign out" icon={ LockIcon } onClick={ () => { props.onClose?.(); signOut(); } } />
                         </DropdownMenuBody>
                     ) }
                     placement="bottom-end"

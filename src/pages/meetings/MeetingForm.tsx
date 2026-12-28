@@ -341,16 +341,19 @@ function FormBody({ user, rooms, people, existing }: BodyProps) {
                         <Panel background="surface-main" shadow cx="card">
                             <div className="card__body card__body--lg">
                                 <Text size="none" fontSize="18" lineHeight="24" fontWeight="600" rawProps={ { role: 'heading', 'aria-level': 2 } }>When and where</Text>
-                                <div className="form-grid form-grid--3">
+                                {/* Same two columns as Building and Room below: Date on the left, Start and End sharing the right. */}
+                                <div className="form-grid">
                                     <Field label="Date" htmlFor="m-date" required error={ errors.date }>
                                         <DatePicker id="m-date" value={ v.date } onValueChange={ (d) => { set('date')(d); touch('date'); } } format="MMM D, YYYY" isInvalid={ !!errors.date } isDisabled={ saving } placeholder="Select date" />
                                     </Field>
-                                    <Field label="Start" htmlFor="m-start" required error={ errors.start }>
-                                        <TimePicker id="m-start" value={ v.start } onValueChange={ changeStart } format={ 24 } minutesStep={ 15 } isInvalid={ !!errors.start } isDisabled={ saving } />
-                                    </Field>
-                                    <Field label="End" htmlFor="m-end" required error={ errors.end }>
-                                        <TimePicker id="m-end" value={ v.end } onValueChange={ (t) => { set('end')(t); touch('end'); } } format={ 24 } minutesStep={ 15 } isInvalid={ !!errors.end } isDisabled={ saving } />
-                                    </Field>
+                                    <div className="form-grid form-grid--pair">
+                                        <Field label="Start" htmlFor="m-start" required error={ errors.start }>
+                                            <TimePicker id="m-start" value={ v.start } onValueChange={ changeStart } format={ 24 } minutesStep={ 15 } isInvalid={ !!errors.start } isDisabled={ saving } />
+                                        </Field>
+                                        <Field label="End" htmlFor="m-end" required error={ errors.end }>
+                                            <TimePicker id="m-end" value={ v.end } onValueChange={ (t) => { set('end')(t); touch('end'); } } format={ 24 } minutesStep={ 15 } isInvalid={ !!errors.end } isDisabled={ saving } />
+                                        </Field>
+                                    </div>
                                 </div>
 
                                 <div className="form-grid">

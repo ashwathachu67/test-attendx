@@ -1,24 +1,35 @@
-// Stand-in for authentication. Until sign-in exists, "who am I" is a per-tab choice so you can run a host
-// in one tab and a participant in another against the same shared data.
+// Who is signed in. The session lives in sessionStorage, so it belongs to one browser tab: open two tabs and sign in as
+// a host in one and a participant in the other, against the same shared data. Closing the tab signs you out.
+// This is the only place that knows the current user; api/client.ts reads it on every call.
 const KEY = 'attendx.session.userId';
-export const DEFAULT_USER_ID = 1;
 
-let memory: number | null = null;
+// undefined = not read from storage yet; null = signed out.
+let memory: number | null | undefined;
 const listeners = new Set<() => void>();
 
-export function getSessionUserId(): number {
-    if (memory !== null) return memory;
+export function getSessionUserId(): number | null {
+    if (memory !== undefined) return memory;
     try {
         const raw = sessionStorage.getItem(KEY);
-        if (raw) return (memory = Number(raw));
-    } catch { /* ignore */ }
-    return DEFAULT_USER_ID;
+        memory = raw ? Number(raw) || null : null;
+    } catch {
+        memory = null;
+    }
+    return memory;
 }
 
 export function setSessionUserId(id: number): void {
     memory = id;
     try {
         sessionStorage.setItem(KEY, String(id));
+    } catch { /* storage blocked: the session still lasts as long as this page */ }
+    listeners.forEach((l) => l());
+}
+
+export function clearSession(): void {
+    memory = null;
+    try {
+        sessionStorage.removeItem(KEY);
     } catch { /* ignore */ }
     listeners.forEach((l) => l());
 }

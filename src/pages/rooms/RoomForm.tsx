@@ -151,7 +151,7 @@ function RoomFormBody({ room, existing, upcomingBookings }: BodyProps) {
                     <div className="card__body card__body--lg">
                         <Text size="none" fontSize="18" lineHeight="24" fontWeight="600">Room details</Text>
                         <Field label="Room name" htmlFor="r-name" required error={ errors.name }>
-                            <TextInput id="r-name" value={ v.name } onValueChange={ (x) => set('name')(x ?? '') } placeholder="e.g. Aurora" isInvalid={ !!errors.name } isDisabled={ saving } maxLength={ 60 } />
+                            <TextInput id="r-name" value={ v.name } onValueChange={ (x) => set('name')(x ?? '') } placeholder="e.g. Prague" isInvalid={ !!errors.name } isDisabled={ saving } maxLength={ 60 } />
                         </Field>
                         <div className="form-grid form-grid--3">
                             <Field label="Building" htmlFor="r-building" required error={ errors.building }>

@@ -17,6 +17,10 @@
 .scan__steps { display: flex; gap: 12px; flex-wrap: wrap; }
 .scan__section { display: flex; flex-direction: column; gap: 12px; }
 
+/* Short check-in code shown next to a QR code */
+.short-code { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 18px; min-width: min(260px, 100%); max-width: 100%; text-align: center; box-sizing: border-box; background: var(--uui-surface-higher); border: 1px dashed var(--uui-divider); }
+.short-code__digits { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 40px; line-height: 48px; font-weight: 600; letter-spacing: 0.14em; color: var(--uui-text-primary); user-select: all; }
+
 /* Static QR page */
 .qr-caption { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 18px; color: var(--uui-text-tertiary); word-break: break-all; text-align: center; max-width: 360px; user-select: all; }
 .scanned-list .rows__item { padding: 6px 0; border-top: 0; }

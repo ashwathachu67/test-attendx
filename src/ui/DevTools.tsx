@@ -1,6 +1,5 @@
 import React, { useState, useSyncExternalStore } from 'react';
-import { useArrayDataSource } from '@epam/uui-core';
-import { Button, NumericInput, PickerInput, RadioGroup, Switch, Text } from '@epam/uui';
+import { Button, NumericInput, RadioGroup, Switch, Text } from '@epam/uui';
 import { Dialog } from './Dialog';
 import { Field } from './FormKit';
 import { api } from '../api/client';
@@ -8,8 +7,6 @@ import { getDbMode } from '../api/db';
 import { getDevSettings, setDevSettings, subscribeDevSettings } from '../api/devSettings';
 import type { LocationMode } from '../api/devSettings';
 import { errorMessage } from '../api/errors';
-import type { Person } from '../domain/types';
-import { useCurrentUser } from '../state/CurrentUser';
 import { useNotify } from '../state/useNotify';
 
 const locationItems: { id: LocationMode; name: string }[] = [
@@ -20,16 +17,11 @@ const locationItems: { id: LocationMode; name: string }[] = [
     { id: 'unavailable', name: 'Pretend location is unavailable' },
 ];
 
-/**
- * Stand-in for sign-in until authentication exists, plus switches for reproducing hard-to-reach states.
- * "Acting as" is per tab, so open two tabs to see a host and a participant at the same time.
- */
+/** Switches for reproducing hard-to-reach states (device location, slow or failing requests) and resetting the demo data. */
 export function DevTools({ onClose }: { onClose: () => void }) {
-    const { user, people, switchUser } = useCurrentUser();
     const dev = useSyncExternalStore(subscribeDevSettings, getDevSettings);
     const notify = useNotify();
     const [resetting, setResetting] = useState(false);
-    const ds = useArrayDataSource<Person, number, unknown>({ items: people.filter((p) => p.status !== 'Suspended') }, [people]);
 
     const reset = async () => {
         setResetting(true);
@@ -46,19 +38,6 @@ export function DevTools({ onClose }: { onClose: () => void }) {
     return (
         <Dialog title="Developer tools" onClose={ onClose } width={ 520 } footer={ <Button caption="Done" color="primary" onClick={ onClose } /> }>
             <div className="stack">
-                <Field label="Acting as" htmlFor="dev-user" hint="Until sign-in exists, pick who you are. This applies to this browser tab only.">
-                    <PickerInput<Person, number>
-                        dataSource={ ds }
-                        value={ user.id }
-                        onValueChange={ (id) => { if (id) { switchUser(id); onClose(); } } }
-                        selectionMode="single"
-                        valueType="id"
-                        getName={ (p) => `${p.name} (${p.role})` }
-                        entityName="person"
-                        disableClear
-                        rawProps={ { input: { id: 'dev-user' } } }
-                    />
-                </Field>
                 <Field label="Device location used when scanning">
                     <RadioGroup items={ locationItems } value={ dev.location } onValueChange={ (v) => setDevSettings({ location: v as LocationMode }) } direction="vertical" />
                 </Field>

@@ -14,7 +14,7 @@ import { useLiveQuery } from '../../state/useLiveQuery';
 import { useNotify } from '../../state/useNotify';
 import { useNow } from '../../state/useNow';
 import { CalendarIcon, ClockIcon, DownloadIcon, ErrorIcon, LocationIcon } from '../../icons';
-import { copyText, fileSlug, HostPage, NotApplicable } from './attendanceShared';
+import { copyText, fileSlug, HostPage, NotApplicable, ShortCodeBox } from './attendanceShared';
 import './attendance.css';
 
 type AttendanceData = Awaited<ReturnType<typeof api.getAttendance>>;
@@ -153,6 +153,11 @@ function StaticQrContent({ data }: { data: AttendanceData }) {
                             <div className="qr-presentation__code">
                                 <QrImage value={ url } size={ 300 } label={ `Static QR code for ${meeting.title}` } />
                                 <span className="qr-caption">{meeting.staticQRCode}</span>
+                                {meeting.staticShortCode && (
+                                    <ShortCodeBox code={ meeting.staticShortCode }>
+                                        <Text size="none" fontSize="12" lineHeight="18" color="secondary">Type it on the scan page. It works during the same attendance window as the QR code.</Text>
+                                    </ShortCodeBox>
+                                )}
                             </div>
                             <QrCanvas ref={ canvasRef } value={ url } />
                             <div className="form-actions form-actions--end">
@@ -244,7 +249,7 @@ function StaticQrContent({ data }: { data: AttendanceData }) {
                             <Text size="none" fontSize="16" lineHeight="24" fontWeight="600">Instructions</Text>
                             <ol style={ { paddingLeft: '20px', margin: 0, display: 'flex', flexDirection: 'column', gap: '6px' } }>
                                 <li><Text size="none" fontSize="14" lineHeight="18">Show or share this QR code when the meeting starts.</Text></li>
-                                <li><Text size="none" fontSize="14" lineHeight="18">Participants scan it once during the attendance window.</Text></li>
+                                <li><Text size="none" fontSize="14" lineHeight="18">Participants scan it once during the attendance window, or type the 6-digit code if they cannot scan.</Text></li>
                                 <li><Text size="none" fontSize="14" lineHeight="18">{cfg?.requireLocation ? 'Their location is checked against the building.' : 'No location check is applied.'}</Text></li>
                                 <li><Text size="none" fontSize="14" lineHeight="18">Review any exceptions after the meeting.</Text></li>
                             </ol>

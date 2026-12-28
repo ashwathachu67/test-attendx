@@ -2,9 +2,9 @@ import type { Building } from './types';
 
 /** Reference data that is not edited in the app. Coordinates are what location validation compares against. */
 export const buildings: Building[] = [
-    { id: 'hq-north', name: 'HQ North', address: '123 Main St', latitude: 40.758, longitude: -73.9855 },
-    { id: 'hq-south', name: 'HQ South', address: '456 Elm St', latitude: 40.7489, longitude: -73.968 },
-    { id: 'annex', name: 'Annex', address: '789 Oak Ave', latitude: 40.7614, longitude: -73.9776 },
+    // Addresses and coordinates are approximate: replace them with surveyed values before relying on location validation.
+    { id: 'sattva-knowledge-city', name: 'Salarpuria Sattva Knowledge City', address: 'Raidurg, Hyderabad', latitude: 17.4355, longitude: 78.3795 },
+    { id: 'gowra-palladium', name: 'Gowra Palladium', address: 'HITEC City, Hyderabad', latitude: 17.443, longitude: 78.383 },
 ];
 
 export const equipmentOptions = ['Display', 'Projector', 'Video conferencing', 'Microphones', 'Whiteboard', 'Accessibility loop'];

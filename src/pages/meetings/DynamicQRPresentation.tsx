@@ -9,7 +9,7 @@ import { WarningAlertLine } from '../../ui/Alerts';
 import { api } from '../../api/client';
 import { isApiError } from '../../api/errors';
 import { meetingFlags } from '../../domain/meetingFlow';
-import { QR_ROTATION_SECONDS, scanUrl } from '../../domain/qr';
+import { QR_ROTATION_SECONDS, SHORT_CODE_ROTATION_SECONDS, scanUrl } from '../../domain/qr';
 import { formatClock, formatDate } from '../../domain/time';
 import type { QRSession } from '../../domain/types';
 import { useCurrentUser } from '../../state/CurrentUser';
@@ -18,7 +18,7 @@ import { useMeetingActions } from '../../state/useMeetingActions';
 import { useNotify } from '../../state/useNotify';
 import { useNow } from '../../state/useNow';
 import { ClockIcon } from '../../icons';
-import { copyText, HostPage, NotApplicable } from './attendanceShared';
+import { copyText, HostPage, NotApplicable, ShortCodeBox } from './attendanceShared';
 import './attendance.css';
 
 type QrData = Awaited<ReturnType<typeof api.getQrState>>;
@@ -75,6 +75,13 @@ function Countdown({ session }: { session: QRSession }) {
             <Text size="none" fontSize="14" lineHeight="18" color="secondary">Rotates in {left}s</Text>
         </span>
     );
+}
+
+/** The typeable code changes far less often than the QR, so say when, or people will race the clock. */
+function ShortCodeTimer({ issuedAt }: { issuedAt: string }) {
+    const now = useNow(1000);
+    const left = SHORT_CODE_ROTATION_SECONDS - Math.floor((now.getTime() - new Date(issuedAt).getTime()) / 1000);
+    return <Text size="none" fontSize="12" lineHeight="18" color="secondary">{left > 0 ? `New code in ${left}s. The previous one still works for a short while.` : 'New code any moment.'}</Text>;
 }
 
 function Elapsed({ since, until }: { since: string; until?: string | null }) {
@@ -210,6 +217,11 @@ function Presenter({ data }: { data: QrData }) {
                             {qr}
                             <Countdown session={ session! } />
                             <span className="qr-caption" aria-label="Current code">{session!.currentQRCode}</span>
+                            {session!.shortCodes.length > 0 && (
+                                <ShortCodeBox code={ session!.shortCodes[session!.shortCodes.length - 1].code }>
+                                    <ShortCodeTimer issuedAt={ session!.shortCodes[session!.shortCodes.length - 1].issuedAt } />
+                                </ShortCodeBox>
+                            )}
                             <div className="presenter__toolbar">
                                 <Button caption="Copy scan link" fill="outline" color="secondary" size="30" onClick={ copyLink } />
                                 {document.fullscreenEnabled && <Button caption={ fullscreen ? 'Exit full screen' : 'Full screen' } fill="outline" color="secondary" size="30" onClick={ toggleFullscreen } />}

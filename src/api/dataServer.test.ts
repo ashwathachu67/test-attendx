@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMemoryDb } from '../../server/memoryDb';
 import type { Req, Res } from '../../server/memoryDb';
 import { createServerBackend } from './backends';
+import { DEMO_PASSWORD } from './demoCredentials';
+import { addDays, todayStr } from '../domain/time';
 import type { DbState } from '../domain/types';
 
 // Runs the real data-server handler behind a fake `fetch`, so the client code talks to it exactly as it does in the browser.
@@ -147,5 +149,72 @@ describe('database on top of the data server', () => {
         expect(await initDb()).toBe('browser');
         expect(getDbMode()).toBe('browser');
         expect(getDb().people.length).toBe(13);
+    });
+
+    it('does not print password hashes in the debug viewer, while the app still reads them from the real endpoint', async () => {
+        const server = startServer();
+        vi.stubGlobal('fetch', server);
+        const { initDb } = await import('./db');
+        await initDb();
+
+        const overview = await json(server, '/debug/db');
+        expect(overview.counts.credentials).toBeGreaterThan(5);
+        expect(JSON.stringify(overview)).not.toMatch(/[0-9a-f]{64}/);
+        expect((await json(server, '/debug/db/credentials'))[0]).toMatchObject({ username: expect.any(String), salt: '(hidden)', hash: '(hidden)' });
+        expect((await json(server, '/api/db')).state.credentials[0].hash).toMatch(/^[0-9a-f]{64}$/);
+    });
+});
+
+describe('signing in as someone else sees the latest changes', () => {
+    // Two tabs of the app: separate copies of the code, each holding its own copy of the data. Background polling is
+    // switched off for every test in this file, so only signing in (or coming back to the tab) can bring a tab up to date.
+    const openTab = async () => {
+        vi.resetModules();
+        const db = await import('./db');
+        await db.initDb();
+        const { api } = await import('./client');
+        const { setDevSettings } = await import('./devSettings');
+        setDevSettings({ latency: 0, failRequests: false });
+        return { db, api };
+    };
+    const newMeeting = (title: string) => ({
+        title, date: addDays(todayStr(), 2), start: '14:00', end: '15:00', roomId: null, link: 'https://teams.test/j', participantIds: [2],
+        agenda: '', reminder: true, attendanceMethod: 'None' as const, windowMinutes: 15, requireLocation: false, buildingRadius: 100,
+    });
+
+    it('shows a tab everything that changed while it sat idle, the moment someone signs in', async () => {
+        vi.stubGlobal('fetch', startServer());
+        const anna = await openTab();
+        const marcus = await openTab(); // opened before the meeting exists
+
+        await anna.api.signIn('anna.kowalski', DEMO_PASSWORD);
+        const made = await anna.api.saveMeeting(newMeeting('Brand new'), { draft: false });
+        expect(marcus.db.getDb().meetings.some((m) => m.id === made.id)).toBe(false); // that tab has not heard about it
+
+        await marcus.api.signIn('marcus.lee', DEMO_PASSWORD);
+        expect((await marcus.api.listMeetings()).some((m) => m.id === made.id && m.title === 'Brand new')).toBe(true);
+    });
+
+    it('does not let a stale tab sign in someone whose account was removed meanwhile', async () => {
+        vi.stubGlobal('fetch', startServer());
+        const admin = await openTab();
+        const stale = await openTab(); // still believes Sofia exists
+        await admin.api.signIn('rahul.verma', DEMO_PASSWORD);
+        await admin.api.removePeople([5]); // Sofia
+
+        expect((await stale.api.signIn('sofia.ricci', DEMO_PASSWORD).catch((e) => e)).code).toBe('UNAUTHENTICATED');
+    });
+
+    it('catches up by itself when a tab that sat in the background is looked at again', async () => {
+        vi.stubGlobal('fetch', startServer());
+        const anna = await openTab();
+        const marcus = await openTab();
+        await anna.api.signIn('anna.kowalski', DEMO_PASSWORD);
+        await marcus.api.signIn('marcus.lee', DEMO_PASSWORD);
+        const made = await anna.api.saveMeeting(newMeeting('While you were away'), { draft: false });
+        expect(marcus.db.getDb().meetings.some((m) => m.id === made.id)).toBe(false);
+
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.waitFor(() => expect(marcus.db.getDb().meetings.some((m) => m.id === made.id)).toBe(true));
     });
 });

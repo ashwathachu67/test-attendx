@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from './client';
 import type { MeetingSummary, ScanLocation } from './client';
-import { resetDb } from './db';
+import { getDb, resetDb } from './db';
+import { DEMO_PASSWORD } from './demoCredentials';
 import { setDevSettings } from './devSettings';
 import { isApiError } from './errors';
-import { setSessionUserId } from './session';
+import { clearSession, getSessionUserId, setSessionUserId } from './session';
 import type { MeetingInput } from '../domain/types';
 
 // Seed, relative to the faked clock (Mon 28 Dec 2026, 10:00):
@@ -32,6 +33,66 @@ afterEach(() => vi.useRealTimers());
 const input = (patch: Partial<MeetingInput> = {}): MeetingInput => ({
     title: 'Planning', date: '2026-12-29', start: '14:00', end: '15:00', roomId: null, link: 'https://teams.test/j', participantIds: [MARCUS], agenda: '',
     reminder: true, attendanceMethod: 'None', windowMinutes: 15, requireLocation: false, buildingRadius: 100, ...patch,
+});
+
+describe('signing in', () => {
+    beforeEach(() => clearSession()); // runs after the top-level setup, which had signed Anna in
+
+    it('accepts a username or work email in any letter case and starts the session', async () => {
+        expect(await api.signIn('  Anna.Kowalski ', DEMO_PASSWORD)).toMatchObject({ id: ANNA, name: 'Anna Kowalski' });
+        expect(getSessionUserId()).toBe(ANNA);
+        expect((await api.me()).id).toBe(ANNA);
+        expect((await api.signIn('MARCUS.LEE@epam.com', DEMO_PASSWORD)).id).toBe(MARCUS);
+        expect(getSessionUserId()).toBe(MARCUS); // signing in again simply switches this tab to the other person
+    });
+
+    it('says the same thing for a wrong password and an unknown user, and starts no session', async () => {
+        const wrong = await fail(api.signIn('anna.kowalski', 'not the password'));
+        const unknown = await fail(api.signIn('nobody.here', DEMO_PASSWORD));
+        expect([wrong.code, unknown.code]).toEqual(['UNAUTHENTICATED', 'UNAUTHENTICATED']);
+        expect(wrong.message).toBe(unknown.message);
+        expect(getSessionUserId()).toBeNull();
+    });
+
+    it('asks for both fields before looking anything up', async () => {
+        const e = await fail(api.signIn('  ', ''));
+        expect(e.code).toBe('VALIDATION');
+        expect(Object.keys(e.details as object).sort()).toEqual(['password', 'username']);
+    });
+
+    it('refuses suspended people only once the password is right, and people who have no password yet', async () => {
+        expect((await fail(api.signIn('omar.haddad', DEMO_PASSWORD))).code).toBe('FORBIDDEN');
+        expect((await fail(api.signIn('omar.haddad', 'wrong'))).code).toBe('UNAUTHENTICATED'); // a stranger learns nothing about the account
+        expect((await fail(api.signIn('hana.sato', DEMO_PASSWORD))).code).toBe('UNAUTHENTICATED'); // invited, never set a password
+        expect(getSessionUserId()).toBeNull();
+    });
+
+    it('refuses every call while nobody is signed in, and again after signing out', async () => {
+        expect((await fail(api.listMeetings())).code).toBe('UNAUTHENTICATED');
+        expect((await fail(api.me())).code).toBe('UNAUTHENTICATED');
+        await api.signIn('anna.kowalski', DEMO_PASSWORD);
+        expect((await api.listMeetings()).length).toBeGreaterThan(0);
+        api.signOut();
+        expect(getSessionUserId()).toBeNull();
+        expect((await fail(api.listMeetings())).code).toBe('UNAUTHENTICATED');
+    });
+
+    it('ends a session whose account was removed in the meantime', async () => {
+        as(ADMIN);
+        await api.removePeople([SOFIA]);
+        as(SOFIA);
+        expect((await fail(api.me())).code).toBe('UNAUTHENTICATED');
+    });
+
+    it('stores only salted hashes, and never hands password material to the UI', async () => {
+        const creds = getDb().credentials;
+        expect(creds.length).toBeGreaterThan(5);
+        expect(creds.every((c) => c.hash.length === 64 && c.salt.length === 32 && c.iterations >= 600_000)).toBe(true);
+        expect(new Set(creds.map((c) => c.hash)).size).toBe(creds.length); // one shared demo password, still a different hash for each person
+        expect(JSON.stringify(creds)).not.toContain(DEMO_PASSWORD);
+        as(ANNA);
+        expect(JSON.stringify([await api.listPeople(), await api.me()])).not.toMatch(/hash|salt|password/i);
+    });
 });
 
 describe('visibility and permissions', () => {
@@ -284,6 +345,120 @@ describe('static QR attendance', () => {
 
     it('rejects the wrong meeting\'s code', async () => {
         expect(await api.submitScan(102, 'MTG-105-STATIC-1-aaaa', AT_NORTH)).toMatchObject({ outcome: 'invalid' });
+    });
+});
+
+describe('check-in codes: typing 6 digits instead of scanning', () => {
+    const staticShort = async () => { as(PRIYA); const c = (await api.getMeeting(102)).meeting.staticShortCode!; as(ANNA); return c; };
+    const liveShorts = async () => (await api.getQrState(101)).session!.shortCodes.map((c) => c.code);
+    const latest = async () => (await liveShorts()).at(-1)!;
+    const spaced = (c: string) => `${c.slice(0, 3)} ${c.slice(3)}`;
+
+    it('static: only the host ever receives the code', async () => {
+        expect((await api.getMeeting(102)).meeting.staticShortCode).toBeNull(); // Anna is invited, not the host
+        expect((await api.listMeetings()).find((m) => m.id === 102)!.staticShortCode).toBeNull();
+        expect((await api.getScanContext(102)).meeting.staticShortCode).toBeNull();
+        as(PRIYA);
+        expect((await api.getMeeting(102)).meeting.staticShortCode).toMatch(/^\d{6}$/);
+    });
+
+    it('static: records presence when the code is typed, in any common format, with the usual location rules', async () => {
+        const code = await staticShort();
+        expect(await api.submitScan(102, spaced(code), AT_NORTH)).toMatchObject({ outcome: 'present', validationStatus: 'Valid' });
+        expect(await api.submitScan(102, code, AT_NORTH)).toMatchObject({ outcome: 'already-scanned' });
+        as(6);
+        expect(await api.submitScan(102, `${code.slice(0, 3)}-${code.slice(3)}`, FAR)).toMatchObject({ outcome: 'needs-review', validationStatus: 'Different Location' });
+    });
+
+    it('static: a wrong code is rejected and does not use up the real one, and the window still applies', async () => {
+        const code = await staticShort();
+        const wrong = code === '000000' ? '000001' : '000000';
+        expect(await api.submitScan(102, wrong, AT_NORTH)).toMatchObject({ outcome: 'invalid', validationStatus: 'Invalid QR' });
+        expect(await api.submitScan(102, code, AT_NORTH)).toMatchObject({ outcome: 'present' });
+        as(6);
+        advance(16 * 60_000);
+        expect(await api.submitScan(102, code, AT_NORTH)).toMatchObject({ outcome: 'window-closed' });
+    });
+
+    it('dynamic: the host sees the live code; participants cannot read it', async () => {
+        await api.startQrSession(101, 'Entry');
+        const code = await latest();
+        expect(code).toMatch(/^\d{6}$/);
+        as(MARCUS);
+        expect((await fail(api.getQrState(101))).code).toBe('FORBIDDEN');
+        expect(JSON.stringify(await api.getScanContext(101))).not.toContain(code);
+    });
+
+    it('dynamic: a typed code records entry once per person and counts with the QR scans', async () => {
+        await api.startQrSession(101, 'Entry');
+        const code = await latest();
+        as(MARCUS);
+        expect(await api.submitScan(101, spaced(code), AT_NORTH)).toMatchObject({ outcome: 'entry-recorded', validationStatus: 'Valid' });
+        expect(await api.submitScan(101, code, AT_NORTH)).toMatchObject({ outcome: 'already-scanned' });
+        as(PRIYA);
+        expect(await api.submitScan(101, code, FAR)).toMatchObject({ outcome: 'needs-review', validationStatus: 'Different Location' });
+        as(ANNA);
+        expect((await api.getQrState(101)).scanned.map((s) => s.participant.id).sort()).toEqual([MARCUS, PRIYA]);
+    });
+
+    it('dynamic: the code changes every 30 s, not every 3 s, and the previous one keeps working', async () => {
+        await api.startQrSession(101, 'Entry');
+        const first = await latest();
+        advance(3_000);
+        await api.rotateQr(101); // the QR rotates now, the typeable code is not due yet
+        expect(await liveShorts()).toEqual([first]);
+        advance(27_000);
+        await api.rotateQr(101);
+        const codes = await liveShorts();
+        expect(codes).toHaveLength(2);
+        expect(codes[0]).toBe(first);
+        expect(codes[1]).not.toBe(first);
+        as(MARCUS);
+        expect(await api.submitScan(101, first, AT_NORTH)).toMatchObject({ outcome: 'entry-recorded' }); // still within a minute of being issued
+    });
+
+    it('dynamic: a code dies a minute after it was issued even if rotation stopped, and old ones are dropped', async () => {
+        await api.startQrSession(101, 'Entry');
+        const first = await latest();
+        advance(61_000); // the presenter tab was closed: nothing rotated
+        as(MARCUS);
+        expect(await api.submitScan(101, first, AT_NORTH)).toMatchObject({ outcome: 'expired', validationStatus: 'Expired QR' });
+
+        as(ANNA);
+        advance(30_000);
+        await api.rotateQr(101);
+        advance(30_000);
+        await api.rotateQr(101);
+        const kept = await liveShorts();
+        expect(kept).toHaveLength(2);
+        expect(kept).not.toContain(first);
+        as(MARCUS);
+        expect(await api.submitScan(101, first, AT_NORTH)).toMatchObject({ outcome: 'invalid' });
+    });
+
+    it('dynamic: the code stops working when the host closes the session', async () => {
+        await api.startQrSession(101, 'Entry');
+        const code = await latest();
+        await api.stopQrSession(101);
+        as(MARCUS);
+        expect(await api.submitScan(101, code, AT_NORTH)).toMatchObject({ outcome: 'window-closed' });
+    });
+
+    it('is not an extra way in: the host and uninvited people still cannot check in', async () => {
+        await api.startQrSession(101, 'Entry');
+        const code = await latest();
+        expect((await fail(api.submitScan(101, code, AT_NORTH))).code).toBe('FORBIDDEN');
+        as(ADMIN);
+        expect((await fail(api.submitScan(101, code, AT_NORTH))).code).toBe('FORBIDDEN');
+    });
+
+    it('a meeting edited into a static one gets a code, and keeps it across later edits', async () => {
+        const m = await api.saveMeeting(input({ attendanceMethod: 'Static QR', roomId: 3, link: '' }), { draft: false });
+        expect(m.staticShortCode).toMatch(/^\d{6}$/);
+        const again = await api.saveMeeting(input({ attendanceMethod: 'Static QR', roomId: 3, link: '', title: 'Renamed' }), { id: m.id, draft: false });
+        expect(again.staticShortCode).toBe(m.staticShortCode);
+        const none = await api.saveMeeting(input({ attendanceMethod: 'None', roomId: 3, link: '' }), { id: m.id, draft: false });
+        expect(none.staticShortCode).toBeNull();
     });
 });
 

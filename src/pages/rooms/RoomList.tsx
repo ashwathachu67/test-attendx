@@ -139,7 +139,7 @@ export function RoomList() {
                 </div>
                 <div className="toolbar">
                     <div className="toolbar__search"><SearchInput value={ query } onValueChange={ setQuery } placeholder="Search by name or building" debounceDelay={ 300 } rawProps={ { 'aria-label': 'Search rooms' } } /></div>
-                    <FlexRow columnGap="6">
+                    <FlexRow columnGap="6" cx="toolbar__group">
                         <label htmlFor="rooms-min-capacity" className="sr-only">Minimum capacity</label>
                         <NumericInput id="rooms-min-capacity" value={ minCapacity } onValueChange={ (v) => setMinCapacity(v || null) } placeholder="Min capacity" min={ 1 } max={ 200 } />
                         <Dropdown

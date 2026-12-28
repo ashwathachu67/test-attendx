@@ -12,13 +12,14 @@ A meetings, rooms and QR-based attendance web app for an EPAM-style organisation
 
 - **Stack:** React 18.3, TypeScript 5.9 (strict), Vite 5, react-router-dom 6 (`HashRouter`), EPAM **UUI 6.5.5** (`@epam/uui`, `uui-core`, `uui-components`, `assets`) with the **Promo** theme, `qrcode.react` (render QR), `jsqr` (decode QR from camera), `vitest` 2 + `jsdom` for tests.
 - **No real backend, but an in-memory database server.** (Added later on 2026-12-28; see §5 "In-memory database".) `npm run dev` / `npm run preview` host a small in-memory data server (`server/memoryDb.ts`, a Vite plugin) that stores the whole database as one JSON snapshot; inspect it at `/debug/db`. If no data server answers (e.g. `dist/` on a static host) the app falls back to browser `localStorage`. Either way the app talks to an API-shaped async layer (`src/api/client.ts`) and every open tab/browser shares and live-updates the same data.
-- **No real authentication yet.** The app "acts as" a user picked in the account menu (per tab). The `/auth/*` screens are still static mock-ups.
+- **Sign-in with username and password** (added 2026-12-28, see §5 "Sign-in"). It gates the UI per browser tab but is **not real security**: the password check runs in the browser against hashes stored in the same unprotected database. Forgot password, Reset password and SSO under `/auth/*` are still static mock-ups.
 
 ## 2. Current status (as of this snapshot)
 
 | Check | Result |
 |---|---|
-| `npm test` (vitest) | **Verified:** 3 files, **53 tests pass** (`domain.test.ts` 18, `client.test.ts` 27, `dataServer.test.ts` 8) |
+| `npm test` (vitest) | **Verified:** 3 files, **79 tests pass** (`domain.test.ts` 23, `client.test.ts` 44, `dataServer.test.ts` 12). The sign-in, check-in-code and "latest data after sign-in" tests were mutation-checked (removing `syncDb()` from sign-in, or the `visibilitychange` listener, makes them fail) |
+| Sign-in, check-in code, form alignment in a real browser | **Verified** with headless Edge driven over the DevTools protocol against `vite`: redirect to sign-in and back (also for a scan link with `?code=`), wrong / unknown / suspended / invited accounts, sign out and back in as someone else in one tab, two tabs as two users, host and participant using the 6-digit code (static and dynamic), and measured field positions of Start / End in the meeting form and the room finder at 1400 px and 420 px. Not covered: a real camera, a phone, other browsers |
 | `npx tsc --noEmit` | **Verified:** exits 0, no errors |
 | `npm run build` (tsc + vite build) | **Verified:** builds (only the usual >500 kB chunk warning). `dist/` is gitignored |
 | Data server over real HTTP | **Verified** with curl against `vite` (dev) and `vite preview`: `/api/db`, `/api/db/rev`, `PUT` + stale `409`, `/debug/db`, `/debug/db/:table`, bad body `400`; the app's `index.html` is still served |
@@ -79,11 +80,11 @@ Theme font (Source Sans Pro) loads from EPAM's CDN; offline falls back to a syst
 
 Sample data is generated relative to "now" on first load.
 
-1. **Tab 1** (Anna Kowalski, host, default user): open *Sprint planning* (in progress, Dynamic QR) → **Start entry QR**. QR rotates every 3 s.
-2. **Tab 2**: account menu → *Switch user and developer tools* → pick *Marcus Lee* → open the same meeting → **Scan QR**; paste the code or scan link (or use camera). Scan appears in tab 1 immediately.
+1. **Tab 1**: sign in as `amirta.varshini` / `AttendX@2026` (host). Open *Sprint planning* (in progress, Dynamic QR) → **Start entry QR**. QR rotates every 3 s; a 6-digit check-in code is shown under it.
+2. **Tab 2**: sign in as `elzin` / `AttendX@2026` → open the same meeting → **Scan QR**; scan with the camera, or type the 6-digit code, or paste the scan link. Scan appears in tab 1 immediately.
 3. Tab 1: **Stop QR** → **Start exit QR** → participants scan again → **Stop QR** (ends meeting) → **Review attendance** → resolve *Needs review* rows → **Finalize**.
 
-Static QR: use *Design review* (host Priya Natarajan; Anna invited).
+Static QR: use *Design review* (host Kaviyashree; Amirta Varshini invited).
 
 ---
 
@@ -144,7 +145,8 @@ Source of truth: `er-diagram.md`; implemented in `src/domain/permissions.ts` and
 src/
   main.tsx, App.tsx     entry + routes (each page lazy-loaded)
   domain/               pure rules shared by UI and API
-  api/                  the "backend": client.ts (public API), db.ts (store), backends.ts (server | localStorage), seed.ts, session.ts, devSettings.ts, errors.ts
+  api/                  the "backend": client.ts (public API), db.ts (store), backends.ts (server | localStorage), seed.ts, session.ts, password.ts, demoCredentials.ts (generated), devSettings.ts, errors.ts
+scripts/                make-demo-credentials.mjs: regenerates src/api/demoCredentials.ts (salted PBKDF2 hashes of the demo password)
   server/               memoryDb.ts: in-memory data server, mounted into the Vite dev and preview servers (outside src/, included by tsconfig)
   state/                React state: CurrentUser, useLiveQuery, useNotify, useNow, useMeetingActions, location
   ui/                   shared components (shell, dialogs, form kit, states, QR, meeting rows/actions, dev tools, reminders)
@@ -155,9 +157,9 @@ src/
 
 ### Key mechanics
 
-- **`api/db.ts`** — see "In-memory database" below. `DB_VERSION = 1` (bump to invalidate stored data / force reseed). Reads (`getDb()`) are synchronous against a local copy; `transact()` is **async** (returns a Promise), deep-clones (`structuredClone`), runs the mutator, and only saves if it doesn't throw (atomic); `notify()` fires listeners.
+- **`api/db.ts`** — see "In-memory database" below. `DB_VERSION = 2` (bump to invalidate stored data / force reseed; 2 added the `credentials` table and short check-in codes, so data stored by version 1 is replaced by fresh demo data). `syncDb()` forces a read of the latest data now (sign-in awaits it); `watch()` also refreshes on `visibilitychange` / window `focus`, because browsers throttle the 1 s poll in background tabs. Reads (`getDb()`) are synchronous against a local copy; `transact()` is **async** (returns a Promise), deep-clones (`structuredClone`), runs the mutator, and only saves if it doesn't throw (atomic); `notify()` fires listeners.
 - **`api/client.ts`** — every call goes through `call()`, which applies artificial latency, optional forced failure, and resolves the acting user. Permission checks, validation, conflict checks and history logging live here. Errors are `ApiError` with `code` (`NOT_FOUND`, `FORBIDDEN`, `INVALID_STATE`, `VALIDATION`, `CONFLICT`, `UNAVAILABLE`) and optional payload (field errors, conflicting meetings, pending count). UI switches on `code`, never on message.
-- **`api/session.ts`** — "who am I": per-tab `sessionStorage` key `attendx.session.userId`, default user id 1. **The only place that knows the current user**, so real auth replaces just this.
+- **`api/session.ts`** — "who is signed in": per-tab `sessionStorage` key `attendx.session.userId`, `null` when signed out (there is no default user any more). `getSessionUserId / setSessionUserId / clearSession / subscribeSession`. **The only place that knows the current user.**
 - **`api/devSettings.ts`** — `localStorage` key `attendx.dev`: `latency` (default 150 ms), `failRequests`, `location` (`real | at-building | far-away | denied | unavailable`).
 - **`state/useLiveQuery`** — runs an API read, refreshes when stored data changes (any tab) or the acting user switches; keeps stale data visible while refreshing (`loading` vs `refreshing`).
 - **`state/CurrentUser`** — loads `me` + `people`; shows an error state if the app can't start.
@@ -173,15 +175,33 @@ Requested as "an in-memory db so I can check it"; the chosen design was a small 
 - **`src/api/db.ts`** — `initDb()` (called in `main.tsx` before first render; never rejects) tries the data server and falls back to the browser backend; `getDb()` lazily boots the browser backend if `initDb` was never called (this is what tests use); `getDbMode()` → `'server' | 'browser'`. `transact()` and `refresh()` run one at a time per tab; a save with a stale revision gets the latest snapshot back and the mutator is **re-run on the newer data** (up to 5 attempts), so concurrent writers don't lose changes. An empty or old-version store is seeded with `buildSeed()`; if the server restarted and lost its data, the next change or poll recreates the demo data. `resetDb()` is now async (force-writes a fresh seed).
 - **Consequences for code:** `transact` returns a Promise, so `call()` in `client.ts` returns `Promise<Awaited<T>>`, and `submitScan`/`invitePeople` are typed `Promise<…>`. Mutators must stay pure over the draft because they can run twice. Tests `await resetDb()`.
 - **Where to look:** Developer tools dialog states which store is active and links to `/debug/db`; README has an "Inspect the data" section.
-- **Security note:** `/api/db` and `/debug/db` expose everything, including QR secrets, with no authentication. Vite binds to localhost by default; don't use `--host` with real data.
+- **Security note:** `/api/db` and `/debug/db` expose everything, including QR secrets, check-in codes and the credentials table, with no authentication. (`/debug/db` replaces salt and hash with "(hidden)"; `/api/db` cannot, the app reads them from there.) Vite binds to localhost by default; don't use `--host` with real data.
+
+### Sign-in (added 2026-12-28)
+
+- **Data:** `DbState.credentials: LoginCredential[]` (`personId, username, salt, hash, iterations`), deliberately separate from `Person` so `listPeople` / `me` never carry password material. Username = the email's local part, lower-case; people may also sign in with their email. All 10 seeded people have credentials (all are Active; people added later through *Invite* don't get one until they set a password).
+- **Hashing:** `api/password.ts`, PBKDF2-HMAC-SHA256, 600,000 iterations, WebCrypto (`crypto.subtle`, so `localhost` or https only; otherwise `UNAVAILABLE` with an explanation), constant-time hex compare, and `NO_SUCH_ACCOUNT` stands in when the username is unknown so a wrong username takes as long as a wrong password. The seed has to be built synchronously, so the demo accounts' hashes are precomputed in `api/demoCredentials.ts` (**generated** by `node scripts/make-demo-credentials.mjs [password]`; keep its `ITERATIONS` equal to `PBKDF2_ITERATIONS`). Demo password: `AttendX@2026`, shown on the sign-in page and in the README.
+- **`api.signIn(identifier, password)`**: validates both fields (`VALIDATION`, details `{username,password}`), applies the dev-tools latency/failure switches, **awaits `syncDb()`** so it checks and returns the latest data, then verifies. Wrong password and unknown user → the same `UNAUTHENTICATED` message; a **Suspended** account is only reported (`FORBIDDEN`) after a correct password. `api.signOut()` clears the session. **There is no lockout / rate limit.**
+- **Every other call** goes through `call()`, which now throws `UNAUTHENTICATED` when nobody is signed in or the session's account no longer exists / is Suspended (instead of falling back to a default user).
+- **UI:** `CurrentUserProvider` redirects to `/auth/sign-in` on `UNAUTHENTICATED`, clearing the stale session and passing `state.from` (path + query) so sign-in returns you there (not after an explicit sign-out; `destination()` in `SignIn.tsx` only accepts in-app paths). `SignIn.tsx` is real (no DemoBar); it has a *Demo accounts* picker that fills username and the demo password (**demo-only, delete it with real accounts**). No "Remember me": the session is per tab by design so two tabs can be two people. Account menu → *Sign out*; the old "Acting as" picker in Developer tools is gone (it bypassed sign-in).
+
+### Check-in code (added 2026-12-28)
+
+A second way to check in besides scanning: 6 digits shown next to the QR on the host's pages, typed on the scan page (also accepts `482 913`, `482-913`, or a pasted scan link). It runs through the same `submitScan` rules as a QR scan (invited non-host only, window, one scan per person per session type, location).
+
+- `Meeting.staticShortCode` (static meetings, fixed; nulled for non-hosts in `forViewer` like `staticQRCode`) and `QRSession.shortCodes: {code, issuedAt}[]` (newest last, at most 2).
+- **Dynamic cadence differs from the QR on purpose:** a QR every 3 s is unusable for someone reading digits, so `rotateQr` (still driven by the presenter every 3 s) issues a new short code only when the newest is ≥ 30 s old, and a code is redeemable for **60 s after it was issued** (`SHORT_CODE_TTL_MS`), dead even if the presenter tab closed. Wrong code → `invalid`; known but too old → `expired`.
+- `domain/qr.ts`: `makeShortCode` (rejection sampling, no modulo bias), `parseShortCode`, `formatShortCode`. UI: `ShortCodeBox` (`attendanceShared.tsx`) on `StaticQRPreview` and `DynamicQRPresentation` (with a countdown), and the *Check-in code* field on `ScanQR` (the rejection messages say "code" instead of "QR" when a code was typed).
+- 6 digits = 1 in a million per guess and nothing limits tries here; a real backend must rate-limit.
 
 ### Routes (`src/App.tsx`)
 
 | Path | Screen |
 |---|---|
-| `/auth/sign-in`, `/auth/forgot`, `/auth/reset`, `/auth/sso` | Static mock-ups with DemoBar state switchers (outside `CurrentUserProvider`) |
+| `/auth/sign-in` | **Real** sign-in (outside `CurrentUserProvider`) |
+| `/auth/forgot`, `/auth/reset`, `/auth/sso` | Static mock-ups with DemoBar state switchers (outside `CurrentUserProvider`) |
 | `/` → `/dashboard` | Dashboard (role-aware) |
-| `/meetings` | MeetingList (tabs, search, filters, sort, paging, CSV export) |
+| `/meetings` | MeetingList (tabs, search, filters, sort, paging, CSV export). Columns: Meeting, Date and time, Room, Status (the Participants column was removed on request; the CSV still has participants). Below 900 px (`COMPACT_LIST_QUERY` in `state/useMediaQuery.ts`) it renders one tappable card per meeting (`MeetingCards`) instead of the table, which has no sort headers on cards |
 | `/meetings/new`, `/meetings/:id/edit` | MeetingForm (create / edit / save draft / publish) with embedded RoomFinder |
 | `/meetings/:id` | MeetingDetails (history, RSVP, actions) |
 | `/meetings/:id/qr/static` | StaticQRPreview (host: download, copy link, share) |
@@ -193,7 +213,7 @@ Requested as "an in-memory db so I can check it"; the chosen design was a small 
 | `/participants` | ParticipantList (directory, invite, role, resend, remove) |
 | `*` | → `/dashboard` |
 
-Nav (`AppShell`): Dashboard, Meetings, Rooms, People (collapses into a burger). Account menu → "Switch user and developer tools" (`DevTools` dialog: acting-as picker, device-location override, network delay, fail requests, reset demo data).
+Nav (`AppShell`): Dashboard, Meetings, Rooms, People (collapses into a burger). Account menu → "Developer tools" (`DevTools` dialog: device-location override, network delay, fail requests, reset demo data) and "Sign out".
 
 ### Domain data model (`src/domain/types.ts`)
 
@@ -201,7 +221,7 @@ Ids are **numbers**; dates are local `YYYY-MM-DD`, times `HH:mm` (time zone of t
 
 `Person {id,name,email,department,title,role:'Admin'|'Employee',status:'Active'|'Invited'|'Suspended',invitedAt?}` · `Room {id,name,building,floor,capacity,equipment[],description,active}` · `Meeting {id,title,date,start,end,roomId|null,link,type,host,participantIds[],responses{},status,agenda,reminder,attendanceMethod:'Static QR'|'Dynamic QR'|'None',attendanceConfig{windowMinutes,buildingId,buildingRadius,requireLocation}|null,phase,staticQRCode|null,cancelNote|null,createdAt,updatedAt}` · `QRSession` · `AttendanceScan` · `AttendanceRecord {…,attendanceStatus,validationStatus,entryScan,exitScan,manualOverride,overrideReason,finalizedAt}` · `HistoryEntry {action ∈ MEETING_CREATED|UPDATED|PUBLISHED|CANCELLED|STARTED|ENDED, QR_SESSION_STARTED|STOPPED, ATTENDANCE_OVERRIDDEN|FINALIZED}` · `DbState {version,people,rooms,meetings,qrSessions,scans,records,history,seq}`.
 
-Reference data (fixed, `src/domain/reference.ts`): buildings **HQ North** (40.7580, −73.9855), **HQ South** (40.7489, −73.9680), **Annex** (40.7614, −73.9776); equipment options; room timelines show 08:00–18:00 by default.
+Reference data (fixed, `src/domain/reference.ts`): buildings **Salarpuria Sattva Knowledge City** (`sattva-knowledge-city`, ≈17.4355, 78.3795) and **Gowra Palladium** (`gowra-palladium`, ≈17.4430, 78.3830) — the coordinates are approximate placeholders, replace them with surveyed values before relying on location validation; equipment options; room timelines show 08:00–18:00 by default.
 
 ### API surface (`api` in `src/api/client.ts`)
 
@@ -214,9 +234,9 @@ Maintenance: `resetDemoData`.
 
 ### Seed / demo data (`src/api/seed.ts`)
 
-- **People (13):** Anna Kowalski (id 1, Employee, default, Engagement Manager), Marcus Lee 2, Priya Natarajan 3, Tomasz Nowak 4, Sofia Ricci 5, Daniel Okafor 6, Hana Sato 7 (Invited), Liam Murphy 8, Elena Petrova 9, Omar Haddad 10 (**Suspended**), Grace Chen 11, Viktor Horvat 12 (Invited), **Rahul Verma 13 (Admin)**. All `@epam.com`.
-- **Rooms (8):** Aurora, Borealis, Cascade, Delta (**inactive**/refit), Everest (30 seats), Fjord, Glacier, Horizon — across HQ North / HQ South.
-- **Meetings:** today — 101 *Sprint planning* (In progress, Dynamic QR, host Anna, room Aurora), 102 *Design review: booking flow* (Static QR, host Priya, Borealis), 103 *Client sync – Northwind* (online), plus filler bookings 120–125 to make room timelines busy; tomorrow — 104 *Quarterly business review* (Dynamic), 105 *Onboarding* (Static), 126 *Team lunch*; +2 days — 106; +3 days — 109 *Hiring panel* (Draft); yesterday — 107 *Retrospective* (finalized, includes a manual override), 110 *Weekly sync* (ended, **needs review** rows), 108 *Vendor call* (cancelled). Times for 101/102/103 are derived from the current clock. Sequences start at: person 14, room 9, meeting 300.
+- **People (10):** **Ashwath 1 (Admin)**, Amirta Varshini 2, Elzin 3, Kaviyashree 4, Kesika 5, Lohieth 6, Selva 7, Srijeeta 8, Swetha 9, Varshini 10 (all Employees, all Active, all `@epam.com`; email = lower-cased name with dots, e.g. `amirta.varshini@epam.com`). Department and job title are placeholders (`Unassigned` / `Team member`) because they are not known.
+- **Rooms (16):** *Salarpuria Sattva Knowledge City* (ids 1–8): Prague, Santa Monica, Washington, Toronto, Frankfurt, Ottawa, Kharkiv, Malaga. *Gowra Palladium* (ids 9–16): Turing, Tesla, Aryabata, Varamahira, Backlog, Hoppers, Velocity, Vision. All active, no floor or description; capacity and equipment are placeholders (Turing is the 30-seat room, Washington 20).
+- **Meetings:** today — 101 *Sprint planning* (In progress, Dynamic QR, host Amirta Varshini, room Prague), 102 *Design review: booking flow* (Static QR, host Kaviyashree, Santa Monica), 103 *Client sync – Northwind* (online), plus filler bookings 120–125 to make room timelines busy; tomorrow — 104 *Quarterly business review* (Dynamic), 105 *Onboarding* (Static), 126 *Team lunch*; +2 days — 106; +3 days — 109 *Hiring panel* (Draft); yesterday — 107 *Retrospective* (finalized, includes a manual override), 110 *Weekly sync* (ended, **needs review** rows), 108 *Vendor call* (cancelled). Times for 101/102/103 are derived from the current clock. Sequences start at: person 11, room 17, meeting 300. `DB_VERSION` is 3, so browsers and the dev server drop older stored data and reseed on next load.
 
 ### Tests
 
@@ -248,10 +268,11 @@ Maintenance: `resetDemoData`.
 
 ## 7. Known limits and rough edges
 
+- **Responsive layout (checked 2026-12-28 at 390, 768 and 1400 px, headless Edge, no sideways overflow or clipping on any screen).** Breakpoints in use: 1000 px (two-column pages stack; grids use `minmax(0, 1fr)` so a QR code cannot widen the page), 900 px (meetings table → cards), 700 px (dashboard rows stack, form grids collapse, the avatar stack on dashboard rows is hidden, toolbars wrap), 600 px (smaller page margins). The People table and the Rooms availability timeline still scroll sideways inside their card on a phone (on People the name and email stay visible; the other columns are off to the right). Real phones, landscape and other browsers were not tried.
 - **Not secure by design:** the in-memory data server is unauthenticated and the rules run in the browser, so anyone who can reach the server or open dev tools can read or change anything (in the localStorage fallback, anyone with dev tools). The API hides secrets from non-hosts, but that is only real protection with real rules on a real server.
 - **In-memory means temporary:** restarting `vite`/`vite preview` clears the data (the next load recreates the demo data). Changes made elsewhere show up within about a second (1 s polling; same-browser tabs also get a `BroadcastChannel` nudge).
 - **No email delivery:** invitations only add the person to the directory; reminders are in-app.
-- **Auth not built:** `SignIn`, `ForgotPassword`, `ResetPassword`, `Sso` under `src/pages/auth/` are static mock-ups; `src/screens.ts` and `src/ui/DemoBar.tsx` (the `?state=` switcher) now exist **only** for them.
+- **Auth is partial:** `SignIn` is real (see §5). `ForgotPassword`, `ResetPassword`, `Sso` under `src/pages/auth/` are still static mock-ups; `src/screens.ts` and `src/ui/DemoBar.tsx` (the `?state=` switcher) now exist **only** for them. Invited people have no password and no way to set one, so they can't sign in; there's no change-password, no lockout, and no server-side session.
 - **Presenter tab must stay visible:** the rotating QR is driven by the presenter page (3 s timer; browsers throttle background tabs; it rotates immediately on `visibilitychange`).
 - **Camera:** needs HTTPS or `localhost`; to test on a phone against the dev server, serve over HTTPS.
 - Buildings/coordinates are fixed in code.
@@ -263,6 +284,6 @@ Maintenance: `resetDemoData`.
 1. **Commit the refactor** in logical chunks (domain/api/state → UI components → pages → docs/tests). Right now the only copy of this work is the working tree.
 2. Run `npm run build` and click through the two-tab flow in a browser to confirm nothing regressed (only tests and type-check were run).
 3. Decide the fate of `AttendX-Miro-wireframe-brief.md` (regenerate for the current UI, or retire it).
-4. Wire authentication: implement sign-in against `src/api/session.ts`, then retire the DemoBar/`screens.ts` mock-ups and the "Switch user" picker.
+4. Finish authentication: sign-in is done (and the "Switch user" picker is gone). Still open: invitation activation / set password for Invited people, change and reset password, SSO, lockout or rate limiting, then retire the DemoBar/`screens.ts` mock-ups. Real security needs a backend that owns the credentials and the rules.
 5. Build a real backend by re-implementing `src/api/client.ts` over HTTP (Postgres + Redis per `er-diagram.md`); add polling/socket refresh to `useLiveQuery`.
 6. Add UI-level tests (scan page, presenter, attendance review) — currently only domain and API logic are covered.

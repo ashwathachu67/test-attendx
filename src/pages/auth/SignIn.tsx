@@ -1,65 +1,92 @@
-import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Button, Checkbox, ErrorAlert, LinkButton, Text, TextInput, WarningAlert } from '@epam/uui';
+import React, { useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useArrayDataSource } from '@epam/uui-core';
+import { Button, LinkButton, PickerInput, Text, TextInput } from '@epam/uui';
 import { AuthLayout } from './AuthLayout';
-import { DemoBar, useDemoState } from '../../ui/DemoBar';
+import { ErrorAlertLine, WarningAlertLine } from '../../ui/Alerts';
 import { Field, SubmitButton, htmlInput } from '../../ui/FormKit';
-import { SIGN_IN_STATES } from '../../screens';
+import { api } from '../../api/client';
+import { DEMO_PASSWORD } from '../../api/demoCredentials';
+import { errorMessage, isApiError } from '../../api/errors';
+import { demoAccounts } from '../../api/seed';
+import type { DemoAccount } from '../../api/seed';
 import { EyeIcon, EyeOffIcon } from '../../icons';
+
+type Fields = { username?: string; password?: string };
+
+/** Where to go after signing in: back to the page that sent you here, but only ever somewhere inside the app. */
+function destination(state: unknown): string {
+    const from = (state as { from?: unknown } | null)?.from;
+    return typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') && !from.startsWith('/auth') ? from : '/dashboard';
+}
 
 export function SignIn() {
     const navigate = useNavigate();
-    const [state, setState] = useDemoState(SIGN_IN_STATES);
-    const [email, setEmail] = useState('');
+    const location = useLocation();
+    const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
-    const [remember, setRemember] = useState(true);
+    const [pending, setPending] = useState(false);
+    const [fieldErrors, setFieldErrors] = useState<Fields>({});
+    const [problem, setProblem] = useState<{ tone: 'error' | 'warning'; text: string } | null>(null);
+    const [demo, setDemo] = useState<string | null>(null);
 
-    // Each prototype state seeds realistic field values.
-    useEffect(() => {
-        if (state === 'empty') { setEmail(''); setPassword(''); }
-        else if (state === 'errors') { setEmail('anna.kowalski@'); setPassword(''); }
-        else { setEmail('anna.kowalski@epam.com'); setPassword('correct-horse-9'); }
-    }, [state]);
+    const accounts = useMemo(() => demoAccounts().map((a) => ({ ...a, id: a.username })), []);
+    const accountsDs = useArrayDataSource<DemoAccount & { id: string }, string, unknown>({ items: accounts }, [accounts]);
 
-    const submitting = state === 'submitting';
-    const emailError = state === 'errors' ? 'Enter a valid email address, for example name@epam.com.' : undefined;
-    const passwordError = state === 'errors' ? 'Enter your password.' : undefined;
+    const submit = async () => {
+        if (pending) return;
+        setPending(true);
+        setProblem(null);
+        setFieldErrors({});
+        try {
+            await api.signIn(username, password);
+            navigate(destination(location.state), { replace: true });
+        } catch (e) {
+            setPending(false);
+            if (isApiError(e) && e.code === 'VALIDATION') {
+                setFieldErrors((e.details ?? {}) as Fields);
+                return;
+            }
+            const wrong = isApiError(e) && e.code === 'UNAUTHENTICATED';
+            setProblem({ tone: isApiError(e) && e.code === 'FORBIDDEN' ? 'warning' : 'error', text: errorMessage(e) });
+            if (wrong) {
+                setPassword('');
+                setTimeout(() => document.getElementById('password')?.focus(), 0);
+            }
+        }
+    };
 
     return (
-        <AuthLayout title="Sign in" subtitle="Use your EPAM account to continue.">
-            <form className="form" onSubmit={ (e) => e.preventDefault() } noValidate aria-describedby="signin-alert">
-                <div id="signin-alert" className="form__alerts">
-                    {state === 'wrong' && (
-                        <ErrorAlert>
-                            <Text size="none" fontSize="14" lineHeight="18">The email or password is incorrect. You have 2 attempts left before your account is locked.</Text>
-                        </ErrorAlert>
-                    )}
-                    {state === 'locked' && (
-                        <WarningAlert actions={ [{ name: 'RESET PASSWORD', action: () => navigate('/auth/forgot') }] }>
-                            <Text size="none" fontSize="14" lineHeight="18">Your account is locked for 15 minutes after too many failed attempts.</Text>
-                        </WarningAlert>
-                    )}
-                    {state === 'server' && (
-                        <ErrorAlert actions={ [{ name: 'TRY AGAIN', action: () => setState('filled' as never) }] }>
-                            <Text size="none" fontSize="14" lineHeight="18">We could not reach the sign-in service. Please try again in a moment.</Text>
-                        </ErrorAlert>
-                    )}
+        <AuthLayout title="Sign in" subtitle="Use the username and password for your account.">
+            <form className="form" onSubmit={ (e) => { e.preventDefault(); void submit(); } } noValidate aria-describedby="signin-alert">
+                <div id="signin-alert" className="form__alerts" role="alert">
+                    {problem?.tone === 'error' && <ErrorAlertLine>{problem.text}</ErrorAlertLine>}
+                    {problem?.tone === 'warning' && <WarningAlertLine>{problem.text}</WarningAlertLine>}
                 </div>
 
-                <Field label="Work email" htmlFor="email" required error={ emailError }>
-                    <TextInput id="email" size="42" value={ email } onValueChange={ (x) => setEmail(x ?? '') } placeholder="name@epam.com" isInvalid={ !!emailError } isDisabled={ submitting || state === 'locked' } renderInput={ htmlInput({ type: 'email', autoComplete: 'username' }) } />
+                <Field label="Username or work email" htmlFor="username" required error={ fieldErrors.username }>
+                    <TextInput
+                        id="username"
+                        size="42"
+                        value={ username }
+                        onValueChange={ (x) => { setUsername(x ?? ''); setDemo(null); setFieldErrors((f) => ({ ...f, username: undefined })); } }
+                        placeholder="e.g. amirta.varshini"
+                        isInvalid={ !!fieldErrors.username }
+                        isDisabled={ pending }
+                        renderInput={ htmlInput({ type: 'text', autoComplete: 'username', autoCapitalize: 'none', spellCheck: false, autoFocus: true }) }
+                    />
                 </Field>
 
-                <Field label="Password" htmlFor="password" required error={ passwordError }>
+                <Field label="Password" htmlFor="password" required error={ fieldErrors.password }>
                     <TextInput
                         id="password"
                         size="42"
                         value={ password }
-                        onValueChange={ (x) => setPassword(x ?? '') }
+                        onValueChange={ (x) => { setPassword(x ?? ''); setDemo(null); setFieldErrors((f) => ({ ...f, password: undefined })); } }
                         placeholder="Enter your password"
-                        isInvalid={ !!passwordError }
-                        isDisabled={ submitting || state === 'locked' }
+                        isInvalid={ !!fieldErrors.password }
+                        isDisabled={ pending }
                         icon={ showPassword ? EyeOffIcon : EyeIcon }
                         iconPosition="right"
                         onIconClick={ () => setShowPassword((s) => !s) }
@@ -68,17 +95,42 @@ export function SignIn() {
                 </Field>
 
                 <div className="form__row">
-                    <Checkbox label="Remember me" value={ remember } onValueChange={ setRemember } isDisabled={ submitting } />
+                    <span />
                     <LinkButton caption="Forgot password?" onClick={ () => navigate('/auth/forgot') } />
                 </div>
 
-                <SubmitButton pending={ submitting } caption="Sign in" pendingCaption="Signing in..." width="100%" isDisabled={ state === 'locked' } onClick={ () => navigate('/host') } />
+                <SubmitButton pending={ pending } caption="Sign in" pendingCaption="Signing in..." width="100%" onClick={ () => void submit() } />
 
                 <div className="divider-text"><span>or</span></div>
-                <Button caption="Continue with EPAM SSO" fill="outline" color="secondary" size="42" isDisabled={ submitting } onClick={ () => navigate('/auth/sso') } rawProps={ { style: { width: '100%' } } } />
+                <Button caption="Continue with EPAM SSO" fill="outline" color="secondary" size="42" isDisabled={ pending } onClick={ () => navigate('/auth/sso') } rawProps={ { style: { width: '100%' } } } />
+
+                {/* Only here because this is a demo with sample people; a real deployment would not list its accounts. */}
+                <div className="auth__demo">
+                    <Field label="Demo accounts" htmlFor="demo-account" hint={ `Pick a person to fill in the form. Every demo account uses the password ${DEMO_PASSWORD}.` }>
+                        <PickerInput<DemoAccount & { id: string }, string>
+                            dataSource={ accountsDs }
+                            value={ demo as string }
+                            onValueChange={ (id) => {
+                                if (!id) return;
+                                setDemo(id);
+                                setUsername(id);
+                                setPassword(DEMO_PASSWORD);
+                                setProblem(null);
+                                setFieldErrors({});
+                            } }
+                            selectionMode="single"
+                            valueType="id"
+                            getName={ (a) => `${a.name} (${a.role})` }
+                            entityName="account"
+                            placeholder="Choose a demo account"
+                            isDisabled={ pending }
+                            disableClear
+                            rawProps={ { input: { id: 'demo-account' } } }
+                        />
+                    </Field>
+                </div>
                 <Text size="none" fontSize="12" lineHeight="18" color="tertiary" cx="auth__legal">By signing in you agree to the acceptable use policy.</Text>
             </form>
-            <DemoBar options={ SIGN_IN_STATES } value={ state } onChange={ setState } />
         </AuthLayout>
     );
 }

@@ -35,6 +35,21 @@ export interface Person {
     invitedAt?: string;
 }
 
+/**
+ * How a person signs in. Kept apart from `Person` so the directory the UI receives never carries password material.
+ * The password itself is never stored, only a salted PBKDF2 hash (see api/password.ts).
+ */
+export interface LoginCredential {
+    personId: number;
+    /** Lower-case; people may also sign in with their work email. */
+    username: string;
+    /** Hex. */
+    salt: string;
+    /** Hex PBKDF2-HMAC-SHA256 of the password. */
+    hash: string;
+    iterations: number;
+}
+
 export interface Building {
     id: string;
     name: string;
@@ -84,9 +99,17 @@ export interface Meeting {
     attendanceConfig: AttendanceConfig | null;
     phase: MeetingPhase;
     staticQRCode: string | null;
+    /** 6 digits people can type instead of scanning `staticQRCode`. Host-only, like the QR code itself. */
+    staticShortCode: string | null;
     cancelNote: string | null;
     createdAt: string;
     updatedAt: string;
+}
+
+/** A 6-digit check-in code and when it was issued. */
+export interface ShortCode {
+    code: string;
+    issuedAt: string;
 }
 
 export interface QRSession {
@@ -98,6 +121,11 @@ export interface QRSession {
     currentQRCode: string;
     previousQRCode: string | null;
     lastRotatedAt: string;
+    /**
+     * Typeable codes for this session, newest last, at most two. They change much more slowly than the QR (people need
+     * time to read and type), and a code stays redeemable for a while after the next one appears.
+     */
+    shortCodes: ShortCode[];
 }
 
 export interface AttendanceScan {
@@ -150,6 +178,7 @@ export interface HistoryEntry {
 export interface DbState {
     version: number;
     people: Person[];
+    credentials: LoginCredential[];
     rooms: Room[];
     meetings: Meeting[];
     qrSessions: QRSession[];

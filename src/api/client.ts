@@ -4,12 +4,13 @@ import type {
     AttendanceRecord, AttendanceScan, AttendanceStatus, DbState, HistoryEntry, Meeting, MeetingInput, Person, QRSession, QRSessionType, Response, Room, RoomInput, UserRole, ValidationStatus,
 } from '../domain/types';
 import { ApiError } from './errors';
-import { getDb, resetDb, transact } from './db';
+import { getDb, resetDb, syncDb, transact } from './db';
 import { getDevSettings } from './devSettings';
-import { getSessionUserId } from './session';
+import { NO_SUCH_ACCOUNT, verifyPassword } from './password';
+import { clearSession, getSessionUserId, setSessionUserId } from './session';
 import { buildingById, buildingByName } from '../domain/reference';
 import { distanceMeters } from '../domain/geo';
-import { extractCode, makeQrCode, parseQrCode, QR_TTL_MS } from '../domain/qr';
+import { extractCode, makeQrCode, makeShortCode, parseQrCode, parseShortCode, QR_TTL_MS, SHORT_CODE_ROTATION_SECONDS, SHORT_CODE_TTL_MS } from '../domain/qr';
 import { toDateStr } from '../domain/time';
 import { emptyRecord, reconcile, summarize } from '../domain/attendance';
 import { canCreateMeeting, canManageMeeting, canManagePeople, canManageRooms, canScanAsParticipant, canViewMeeting, isAdmin, isHost, isParticipant } from '../domain/permissions';
@@ -21,14 +22,20 @@ import type { FieldErrors, MeetingField, RoomField } from '../domain/validation'
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** Wraps a handler with latency, optional injected failure and the acting user. */
-async function call<T>(fn: (ctx: Ctx) => T): Promise<Awaited<T>> {
+/** The artificial latency and injected failure from the developer tools. */
+async function network(): Promise<void> {
     const dev = getDevSettings();
     if (dev.latency > 0) await wait(dev.latency * (0.6 + Math.random() * 0.8));
     if (dev.failRequests) throw new ApiError('UNAVAILABLE', 'The service is not responding. Check your connection and try again.');
-    const db = getDb();
-    const user = db.people.find((p) => p.id === getSessionUserId()) ?? db.people.find((p) => p.status === 'Active');
-    if (!user) throw new ApiError('UNAVAILABLE', 'No users are available.');
+}
+
+/** Wraps a handler with latency, optional injected failure and the signed-in user. Refuses when nobody is signed in. */
+async function call<T>(fn: (ctx: Ctx) => T): Promise<Awaited<T>> {
+    await network();
+    const id = getSessionUserId();
+    const user = id === null ? undefined : getDb().people.find((p) => p.id === id);
+    // Also covers a session that outlived its account: someone removed or suspended in another tab or browser.
+    if (!user || user.status === 'Suspended') throw new ApiError('UNAUTHENTICATED', 'Sign in to continue.');
     // Writes return a promise (they are saved to the data store); reads return the value directly.
     return await fn({ user, now: new Date() });
 }
@@ -59,8 +66,9 @@ function hostMeeting(db: DbState, id: number, user: Person): Meeting {
     return m;
 }
 
-/** The static QR secret is only ever sent to the host; everyone else would be able to "scan" without being there. */
-const forViewer = (m: Meeting, user: Person): Meeting => (m.staticQRCode && !canManageMeeting(m, user) ? { ...m, staticQRCode: null } : m);
+/** The static QR secret (and the short code that stands in for it) is only ever sent to the host; everyone else would be able to "scan" without being there. */
+const forViewer = (m: Meeting, user: Person): Meeting =>
+    (m.staticQRCode || m.staticShortCode) && !canManageMeeting(m, user) ? { ...m, staticQRCode: null, staticShortCode: null } : m;
 
 const recordOf = (db: DbState, meetingId: number, participantId: number): AttendanceRecord => {
     let r = db.records.find((x) => x.meetingId === meetingId && x.participantId === participantId);
@@ -162,7 +170,39 @@ export interface InviteResult { email: string; ok: boolean; reason?: string; per
 
 // ---- the API ----------------------------------------------------------------------------------------------
 
+const SIGN_IN_FAILED = 'The username or password is incorrect.';
+
 export const api = {
+    // Sign-in ------------------------------------------------------------------------------------------------
+    /**
+     * Signs this tab in with a username (or work email) and password. The latest data is read first, so the view you land
+     * on shows everything that changed while you were away, and so a removed or suspended account cannot sign in on a
+     * stale copy. A wrong username and a wrong password give the same answer and take the same time.
+     */
+    signIn: async (identifier: string, password: string): Promise<Person> => {
+        const login = identifier.trim().toLowerCase();
+        const errors: FieldErrors<'username' | 'password'> = {};
+        if (!login) errors.username = 'Enter your username or work email.';
+        if (!password) errors.password = 'Enter your password.';
+        if (Object.keys(errors).length) throw new ApiError<FieldErrors<'username' | 'password'>>('VALIDATION', 'Fix the highlighted fields.', errors);
+
+        await network();
+        await syncDb();
+        const db = getDb();
+        const byEmail = db.people.find((p) => p.email.toLowerCase() === login);
+        const cred = db.credentials.find((c) => c.username === login) ?? (byEmail ? db.credentials.find((c) => c.personId === byEmail.id) : undefined);
+        const passwordOk = await verifyPassword(password, cred ?? NO_SUCH_ACCOUNT);
+        const person = cred ? db.people.find((p) => p.id === cred.personId) : undefined;
+        if (!cred || !person || !passwordOk) throw new ApiError('UNAUTHENTICATED', SIGN_IN_FAILED);
+        // Only said once the password is right, so it cannot be used to find out who has an account.
+        if (person.status === 'Suspended') throw new ApiError('FORBIDDEN', 'This account is suspended. Contact an administrator.');
+        setSessionUserId(person.id);
+        return person;
+    },
+
+    /** Ends this tab's session. Nothing is stored server-side, so there is nothing to wait for. */
+    signOut: (): void => clearSession(),
+
     // People -------------------------------------------------------------------------------------------------
     me: () => call(({ user }) => user),
     listPeople: () => call(() => [...getDb().people]),
@@ -299,11 +339,21 @@ export const api = {
                     const wasDraft = existing.status === 'Draft';
                     Object.assign(existing, fields);
                     existing.staticQRCode = method === 'Static QR' ? existing.staticQRCode ?? makeQrCode(existing.id, 'STATIC') : null;
+                    existing.staticShortCode = method === 'Static QR' ? existing.staticShortCode ?? makeShortCode() : null;
                     meeting = existing;
                     logHistory(db, meeting.id, wasDraft && !opts.draft ? 'MEETING_PUBLISHED' : 'MEETING_UPDATED', user.id, now);
                 } else {
                     const id = db.seq.meeting++;
-                    meeting = { id, host: user.id, phase: 'Not Started', staticQRCode: method === 'Static QR' ? makeQrCode(id, 'STATIC') : null, cancelNote: null, createdAt: stamp, ...fields };
+                    meeting = {
+                        id,
+                        host: user.id,
+                        phase: 'Not Started',
+                        staticQRCode: method === 'Static QR' ? makeQrCode(id, 'STATIC') : null,
+                        staticShortCode: method === 'Static QR' ? makeShortCode() : null,
+                        cancelNote: null,
+                        createdAt: stamp,
+                        ...fields,
+                    };
                     db.meetings.push(meeting);
                     logHistory(db, id, 'MEETING_CREATED', user.id, now, opts.draft ? 'Saved as draft' : null);
                 }
@@ -410,6 +460,7 @@ export const api = {
                     currentQRCode: makeQrCode(id, type === 'Entry' ? 'ENTRY' : 'EXIT', now.getTime()),
                     previousQRCode: null,
                     lastRotatedAt: now.toISOString(),
+                    shortCodes: [{ code: makeShortCode(), issuedAt: now.toISOString() }],
                 };
                 db.qrSessions.push(session);
                 m.phase = type === 'Entry' ? 'Entry QR Active' : 'Exit QR Active';
@@ -429,6 +480,11 @@ export const api = {
                 s.previousQRCode = s.currentQRCode;
                 s.currentQRCode = makeQrCode(id, s.type === 'Entry' ? 'ENTRY' : 'EXIT', now.getTime());
                 s.lastRotatedAt = now.toISOString();
+                // The typeable code changes far less often than the QR; keep the last two so one being typed still works.
+                const newest = s.shortCodes.at(-1);
+                if (!newest || now.getTime() - new Date(newest.issuedAt).getTime() >= SHORT_CODE_ROTATION_SECONDS * 1000) {
+                    s.shortCodes = [...s.shortCodes, { code: makeShortCode(s.shortCodes.map((c) => c.code)), issuedAt: now.toISOString() }].slice(-2);
+                }
                 return s;
             }),
         ),
@@ -466,10 +522,14 @@ export const api = {
             return { meeting: forViewer(meeting, user), building: buildingById(meeting.attendanceConfig?.buildingId) ?? null, availability, myScans, myRecord: db.records.find((r) => r.meetingId === id && r.participantId === user.id) ?? null };
         }),
 
-    /** Redeem a scanned code. Rejections are returned as outcomes (not thrown) because they are expected, user-facing results. */
+    /**
+     * Redeem a scanned QR code, or the 6-digit code typed in its place (the second way to check in). Both go through
+     * the same rules. Rejections are returned as outcomes (not thrown) because they are expected, user-facing results.
+     */
     submitScan: (id: number, rawCode: string, location: ScanLocation) =>
         call(({ user, now }): Promise<ScanResult> => {
             const code = extractCode(rawCode);
+            const short = parseShortCode(code);
             return transact((db) => {
                 const m = visibleMeeting(db, id, user);
                 const at = now.toISOString();
@@ -482,21 +542,31 @@ export const api = {
                 // Which session does this scan belong to?
                 let type: QRSessionType = 'Entry';
                 let qrOk = false;
+                let staleShort = false;
                 const parsed = parseQrCode(code);
                 if (m.attendanceMethod === 'Static QR') {
                     const w = scanAvailability(m, user, now);
                     if (!w.ok && (w.reason === 'before-window' || w.reason === 'window-closed')) return result('window-closed', 'Window Closed');
-                    qrOk = !!m.staticQRCode && code === m.staticQRCode;
+                    qrOk = short ? !!m.staticShortCode && short === m.staticShortCode : !!m.staticQRCode && code === m.staticQRCode;
                 } else {
                     const session = db.qrSessions.find((s) => s.meetingId === id && !s.endedAt);
                     if (!session) return result('window-closed', 'Window Closed');
                     type = session.type;
-                    // Codes carry their issue time (MTG-id-KIND-timestamp-nonce). A code older than the TTL is dead even
-                    // if the presenter stopped rotating (closed or backgrounded tab), so a screenshot cannot be reused.
-                    const alive = now.getTime() - Number(code.split('-')[3]) <= QR_TTL_MS;
-                    qrOk = (code === session.currentQRCode || code === session.previousQRCode) && alive;
+                    if (short) {
+                        // A typed code is redeemable for a minute after it was issued, then it is dead even if the presenter
+                        // stopped rotating, for the same reason as the QR below.
+                        const hit = session.shortCodes.find((c) => c.code === short);
+                        staleShort = !!hit && now.getTime() - new Date(hit.issuedAt).getTime() > SHORT_CODE_TTL_MS;
+                        qrOk = !!hit && !staleShort;
+                    } else {
+                        // Codes carry their issue time (MTG-id-KIND-timestamp-nonce). A code older than the TTL is dead even
+                        // if the presenter stopped rotating (closed or backgrounded tab), so a screenshot cannot be reused.
+                        const alive = now.getTime() - Number(code.split('-')[3]) <= QR_TTL_MS;
+                        qrOk = (code === session.currentQRCode || code === session.previousQRCode) && alive;
+                    }
                 }
                 if (!qrOk) {
+                    if (short) return staleShort ? result('expired', 'Expired QR') : result('invalid', 'Invalid QR');
                     const sameMeeting = parsed && parsed.meetingId === id && (m.attendanceMethod === 'Static QR' ? parsed.kind === 'STATIC' : parsed.kind !== 'STATIC');
                     return sameMeeting && m.attendanceMethod === 'Dynamic QR' ? result('expired', 'Expired QR') : result('invalid', 'Invalid QR');
                 }
@@ -530,7 +600,7 @@ export const api = {
                     participantId: user.id,
                     sessionType: type,
                     scannedAt: at,
-                    qrCode: code,
+                    qrCode: short ?? code,
                     latitude: coords?.latitude ?? null,
                     longitude: coords?.longitude ?? null,
                     locationAccuracy: coords?.accuracy ?? null,

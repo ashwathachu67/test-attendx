@@ -41,26 +41,31 @@ export function MeetingRow({ meeting: m, room, host, participants, flags, now, u
 
     return (
         <li className="rows__item meeting-row">
-            <div className="rows__time">
-                <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">{m.start}</Text>
-                <Text size="none" fontSize="12" lineHeight="18" color="secondary">{m.end}</Text>
-            </div>
-            <div className="rows__main">
-                <div className="meeting-row__title">
-                    <LinkButton caption={ m.title || 'Untitled meeting' } onClick={ () => navigate(`/meetings/${m.id}`) } />
-                    {m.attendanceMethod !== 'None' && <Badge caption={ m.attendanceMethod } size="18" color="info" fill="outline" />}
-                    {invited && reply && <Badge caption={ `You: ${reply}` } size="18" color={ responseTone[reply] } fill="outline" />}
+            <div className="meeting-row__lead">
+                <div className="rows__time">
+                    <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">{m.start}</Text>
+                    <Text size="none" fontSize="12" lineHeight="18" color="secondary">{m.end}</Text>
                 </div>
-                <Text size="none" fontSize="12" lineHeight="18" color="secondary">
-                    {!isToday && `${formatDate(m.date)} · `}{place} · {people}
-                    {host && (showHost || m.host !== userId) ? ` · Host: ${host.name}` : ''}
-                    {relative ? ` · ${relative}` : ''}
-                </Text>
+                <div className="rows__main">
+                    <div className="meeting-row__title">
+                        <LinkButton caption={ m.title || 'Untitled meeting' } onClick={ () => navigate(`/meetings/${m.id}`) } />
+                        {m.attendanceMethod !== 'None' && <Badge caption={ m.attendanceMethod } size="18" color="info" fill="outline" />}
+                        {invited && reply && <Badge caption={ `You: ${reply}` } size="18" color={ responseTone[reply] } fill="outline" />}
+                    </div>
+                    <Text size="none" fontSize="12" lineHeight="18" color="secondary">
+                        {!isToday && `${formatDate(m.date)} · `}{place} · {people}
+                        {host && (showHost || m.host !== userId) ? ` · Host: ${host.name}` : ''}
+                        {relative ? ` · ${relative}` : ''}
+                    </Text>
+                </div>
             </div>
-            <ParticipantStack people={ participants } />
-            <MeetingStatusIndicator status={ flags.status } />
-            <div className="rows__actions">
-                <MeetingActions meeting={ m } room={ room } flags={ flags } size="30" compact onCancelled={ onCancelled } />
+            <div className="meeting-row__aside">
+                {/* Hidden on phones: the count is already in the line above, and the avatars have no room there. */}
+                <span className="meeting-row__people"><ParticipantStack people={ participants } /></span>
+                <MeetingStatusIndicator status={ flags.status } />
+                <div className="rows__actions">
+                    <MeetingActions meeting={ m } room={ room } flags={ flags } size="30" compact onCancelled={ onCancelled } />
+                </div>
             </div>
         </li>
     );

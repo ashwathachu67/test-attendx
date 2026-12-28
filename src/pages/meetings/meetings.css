@@ -2,7 +2,28 @@
 
 .meeting-row .rows__main { gap: 0; }
 .meeting-row .rows__actions { flex-wrap: wrap; justify-content: flex-end; }
-@media (max-width: 800px) { .meeting-row { flex-wrap: wrap; } }
+.meeting-row__lead { flex: 1; min-width: 0; display: flex; align-items: center; gap: 18px; }
+.meeting-row__aside { display: flex; align-items: center; gap: 18px; flex-shrink: 0; }
+.meeting-row__people { display: inline-flex; }
+/* Phone: time and title on top at full width; status and actions underneath, lined up with the title. */
+@media (max-width: 700px) {
+    .meeting-row { flex-direction: column; align-items: stretch; gap: 12px; }
+    .meeting-row__lead { align-items: flex-start; gap: 12px; }
+    .meeting-row__aside { flex-shrink: 1; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding-left: 66px; } /* 54px time column + 12px gap */
+    .meeting-row__people { display: none; }
+}
+
+/* Meetings list on a phone: one card per meeting instead of a table that scrolls sideways. */
+.mcards { display: flex; flex-direction: column; }
+.mcard { display: flex; align-items: flex-start; gap: 6px; padding: 6px 6px 6px 0; border-top: 1px solid var(--uui-divider-light); }
+.mcard__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; align-items: flex-start; padding: 12px 6px 12px 18px; margin: 0; border: 0; background: none; font: inherit; text-align: left; color: inherit; cursor: pointer; }
+.mcard__main:hover { background: var(--uui-surface-higher); }
+.mcard__main:focus-visible { outline: 2px solid var(--uui-primary-50); outline-offset: -2px; }
+.mcard__title { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--uui-text-primary); overflow-wrap: anywhere; }
+.mcard__line { font-size: 14px; line-height: 18px; color: var(--uui-text-primary); }
+.mcard__line--muted { font-size: 12px; color: var(--uui-text-secondary); }
+.mcard__status { margin-top: 6px; }
+.mcard__menu { flex-shrink: 0; min-height: 36px; padding-top: 6px; }
 
 .link-external { color: var(--uui-link); text-decoration: underline; word-break: break-all; }
 .link-external:hover { color: var(--uui-link-hover); }
@@ -29,7 +50,9 @@
 .rf__filters { width: 300px; flex-shrink: 0; }
 .rf__filters-body { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
 .rf__results { flex: 1; min-width: 0; max-height: 640px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
-.rf__time { display: flex; gap: 8px; }
+/* Start and End share the width of the other filters equally instead of overflowing the card. */
+.rf__time { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.rf__time > * { min-width: 0; }
 .rf__card { border: 2px solid transparent; }
 .rf__card--selected { border-color: var(--uui-primary-50); }
 .rf__card--unavailable { opacity: 0.75; }
