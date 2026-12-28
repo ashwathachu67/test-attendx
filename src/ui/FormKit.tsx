@@ -38,24 +38,27 @@ export function Field({ label, htmlFor, error, hint, required, optional, info, c
 }
 
 /** Primary action that switches to a disabled, spinner-bearing button while a request is pending. */
-export function SubmitButton({ pending, caption, pendingCaption, onClick, isDisabled, width }: {
+export function SubmitButton({ pending, caption, pendingCaption, onClick, isDisabled, width, color = 'primary', size }: {
     pending?: boolean;
     caption: string;
     pendingCaption?: string;
     onClick?: () => void;
     isDisabled?: boolean;
     width?: number | string;
+    color?: 'primary' | 'critical';
+    size?: '30' | '36' | '48';
 }) {
     if (pending) {
         return (
             <Button
+                size={ size }
                 caption={ <span className="pending-caption"><span className="pending-caption__spinner"><Spinner /></span>{pendingCaption ?? 'Saving...'}</span> }
                 isDisabled
                 rawProps={ { 'aria-busy': true, style: width ? { width } : undefined } }
             />
         );
     }
-    return <Button caption={ caption } color="primary" onClick={ onClick } isDisabled={ isDisabled } rawProps={ width ? { style: { width } } : undefined } />;
+    return <Button size={ size } caption={ caption } color={ color } onClick={ onClick } isDisabled={ isDisabled } rawProps={ width ? { style: { width } } : undefined } />;
 }
 
 export function FormActions({ children, align = 'end' }: { children: React.ReactNode; align?: 'start' | 'end' | 'between' }) {

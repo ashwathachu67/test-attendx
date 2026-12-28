@@ -1,0 +1,23 @@
+/* Rooms: availability timeline additions and room cards. Base .timeline* styles live in app.css. */
+.date-nav { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.date-nav__picker { width: 170px; }
+
+.room-section { margin-bottom: 24px; }
+.room-section__head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--uui-divider-light); }
+.room-section__head svg { fill: currentColor; }
+
+.timeline__row:not(.timeline__row--head) .timeline__track { overflow: hidden; }
+.timeline__now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--uui-critical-50); z-index: 2; pointer-events: none; }
+.timeline__now-label { position: absolute; top: 0; transform: translateX(-50%); font-size: 11px; line-height: 14px; color: var(--uui-critical-60); font-weight: 600; z-index: 2; }
+button.timeline__block { border-top: 0; border-right: 0; border-bottom: 0; font-family: inherit; text-align: left; cursor: pointer; }
+button.timeline__block:hover { background: var(--uui-primary-20); }
+.timeline__block--mine { background: var(--uui-success-10); border-left-color: var(--uui-success-50); color: var(--uui-success-70); }
+.timeline__block--private { background: var(--uui-neutral-10); border-left-color: var(--uui-neutral-50); color: var(--uui-neutral-70); cursor: default; }
+.timeline__legend { display: flex; gap: 18px; padding: 0 18px 12px; flex-wrap: wrap; }
+.timeline__legend span { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; color: var(--uui-text-secondary); }
+.timeline__legend i { width: 14px; height: 10px; display: inline-block; border-left: 3px solid var(--uui-primary-50); background: var(--uui-primary-10); }
+.timeline__legend i.mine { border-left-color: var(--uui-success-50); background: var(--uui-success-10); }
+.timeline__legend i.private { border-left-color: var(--uui-neutral-50); background: var(--uui-neutral-10); }
+
+.room-context { display: flex; flex-direction: column; gap: 6px; padding: 12px; background: var(--uui-surface-higher); border-left: 3px solid var(--uui-info-50); }
+.blocked-list { max-height: 220px; overflow-y: auto; }

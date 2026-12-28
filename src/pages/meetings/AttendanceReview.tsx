@@ -1,369 +1,352 @@
-import React, { useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useMemo, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { DataColumnProps, DataSourceState, useArrayDataSource } from '@epam/uui-core';
-import { Button, DataTable, Dropdown, DropdownMenuBody, DropdownMenuButton, ErrorAlert, IconButton, Panel, RadioGroup, StatusIndicator, SuccessAlert, Text, TextArea, WarningAlert } from '@epam/uui';
-import { AppShell } from '../../ui/AppShell';
+import { Badge, Button, DataTable, Dropdown, DropdownMenuBody, DropdownMenuButton, IconButton, Panel, RadioGroup, StatusIndicator, Text, TextArea } from '@epam/uui';
 import { PageHeader } from '../../ui/PageHeader';
-import { DemoBar, useDemoState } from '../../ui/DemoBar';
 import { Dialog } from '../../ui/Dialog';
-import { Field, FormActions, SubmitButton } from '../../ui/FormKit';
+import { Field, SubmitButton } from '../../ui/FormKit';
 import { EmptyState, SkeletonRows } from '../../ui/States';
 import { PersonCell } from '../../ui/Bits';
-import { ATTENDANCE_REVIEW_STATES } from '../../screens';
-import { AttendanceRecord, AttendanceStatus, meetingById, attendanceRecordsByMeeting, personById } from '../../data';
-import { getMeetingPermissions } from '../../utils/permissions';
-import { CalendarIcon, CheckIcon, CloseIcon, EditIcon, ErrorIcon, MoreIcon } from '../../icons';
+import { ErrorAlertLine, SuccessAlertLine, WarningAlertLine } from '../../ui/Alerts';
+import { downloadCsv } from '../../ui/csv';
+import { api } from '../../api/client';
+import { errorMessage, isApiError } from '../../api/errors';
+import { attendanceTone, summarize, validationTone } from '../../domain/attendance';
+import { hasQr, meetingFlags } from '../../domain/meetingFlow';
+import { formatClock, formatDate, formatDateTime } from '../../domain/time';
+import type { AttendanceRecord, AttendanceScan, Person } from '../../domain/types';
+import { useCurrentUser } from '../../state/CurrentUser';
+import { useLiveQuery } from '../../state/useLiveQuery';
+import { useMeetingActions } from '../../state/useMeetingActions';
+import { useNotify } from '../../state/useNotify';
+import { useNow } from '../../state/useNow';
+import { CheckIcon, CloseIcon, EditIcon, GroupIcon, MoreIcon } from '../../icons';
+import { fileSlug, HostPage, NotApplicable } from './attendanceShared';
+import './attendance.css';
 
-type Tone = 'neutral' | 'info' | 'success' | 'warning' | 'critical';
+type Data = Awaited<ReturnType<typeof api.getAttendance>>;
+interface Row { record: AttendanceRecord; person: Person; isHost: boolean }
+type Decision = 'Present' | 'Absent';
 
-const attendanceTone: Record<AttendanceStatus, Tone> = {
-    'Present': 'success',
-    'Absent': 'critical',
-    'Needs Review': 'warning',
-    'Not Marked': 'neutral',
-};
-
-const validationTone: Record<string, Tone> = {
-    'Valid': 'success',
-    'Different Location': 'warning',
-    'Permission Denied': 'critical',
-    'Location Unavailable': 'warning',
-    'Invalid QR': 'critical',
-    'Expired QR': 'critical',
-    'Already Scanned': 'warning',
-    'Window Closed': 'critical',
-};
+const scanTime = (s: AttendanceScan | null): string => (s ? formatClock(s.scannedAt) : '—');
 
 export function AttendanceReview() {
-    const navigate = useNavigate();
     const { id } = useParams();
-    const [state, setState] = useDemoState(ATTENDANCE_REVIEW_STATES);
-    const [tableState, setTableState] = useState<DataSourceState<Record<string, any>, number>>({});
-    const [reviewingRecord, setReviewingRecord] = useState<AttendanceRecord | null>(null);
-    const [manualStatus, setManualStatus] = useState<AttendanceStatus>('Present');
-    const [manualReason, setManualReason] = useState('');
+    const meetingId = Number(id);
+    const { user } = useCurrentUser();
+    const query = useLiveQuery(() => api.getAttendance(meetingId), [meetingId, user.id]);
 
-    const meeting = meetingById(Number(id));
-    const records = useMemo(() => attendanceRecordsByMeeting(Number(id)), [id]);
-
-    const dataSource = useArrayDataSource<AttendanceRecord, number, Record<string, any>>(
-        { items: records, getId: (r) => r.participantId },
-        [records]
+    return (
+        <HostPage
+            query={ query }
+            meetingId={ meetingId }
+            deniedText="Only the meeting host can review and finalize attendance records."
+            skeleton={ <><PageHeader title="Loading..." subtitle="Attendance review" /><Panel background="surface-main" shadow cx="card"><SkeletonRows rows={ 6 } cols={ 6 } /></Panel></> }
+        >
+            {(data) => <Review data={ data } />}
+        </HostPage>
     );
+}
 
+function Review({ data }: { data: Data }) {
+    const { meeting, records, people } = data;
+    const notify = useNotify();
+    const { user } = useCurrentUser();
+    const now = useNow(30_000);
+    const act = useMeetingActions(meeting.id);
+    const flags = meetingFlags(meeting, user, now);
+
+    const [tableState, setTableState] = useState<DataSourceState<Record<string, unknown>, number>>({});
+    const [editing, setEditing] = useState<{ row: Row; status: Decision } | null>(null);
+    const [confirmFinalize, setConfirmFinalize] = useState(false);
+    const [confirmEnd, setConfirmEnd] = useState(false);
+    const [finalizing, setFinalizing] = useState(false);
+
+    const finalized = meeting.phase === 'Attendance Finalized';
+    const ended = meeting.phase === 'Ended' || finalized;
+
+    const rows: Row[] = useMemo(
+        () => records
+            .map((record) => ({ record, person: people.find((p) => p.id === record.participantId)!, isHost: record.participantId === meeting.host }))
+            .filter((r) => !!r.person)
+            .sort((a, b) => Number(b.isHost) - Number(a.isHost) || a.person.name.localeCompare(b.person.name)),
+        [records, people, meeting.host],
+    );
+    const dataSource = useArrayDataSource<Row, number, Record<string, unknown>>({ items: rows, getId: (r) => r.record.participantId }, [rows]);
     const view = dataSource.useView(tableState, setTableState, {});
 
-    const needsReviewCount = records.filter((r) => r.attendanceStatus === 'Needs Review').length;
-    const presentCount = records.filter((r) => r.attendanceStatus === 'Present').length;
-    const totalCount = records.length;
+    const stats = summarize(records);
+    const finalizedAt = records.find((r) => r.finalizedAt)?.finalizedAt ?? null;
+    const header = <PageHeader title={ meeting.title } subtitle={ `Attendance review - ${formatDate(meeting.date)}, ${meeting.start} - ${meeting.end}` } backTo={ { label: 'Meeting details', path: `/meetings/${meeting.id}` } } />;
 
-    const formatScanTime = (scan: any) => {
-        if (!scan) return '—';
-        const time = new Date(scan.scannedAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-        return time;
-    };
-
-    const handleReview = (record: AttendanceRecord) => {
-        setReviewingRecord(record);
-        setManualStatus(record.attendanceStatus === 'Needs Review' ? 'Present' : record.attendanceStatus);
-        setManualReason('');
-        setState('reviewing');
-    };
-
-    const handleSaveOverride = () => {
-        setReviewingRecord(null);
-        setState('review-needed');
-    };
-
-    const handleFinalize = () => {
-        setState('finalizing');
-        setTimeout(() => setState('finalized'), 2000);
-    };
-
-    const columns: DataColumnProps<AttendanceRecord>[] = useMemo(() => [
+    const columns: DataColumnProps<Row>[] = useMemo(() => [
+        { key: 'participant', caption: 'Participant', width: 240, grow: 1, fix: 'left', alignSelf: 'center', render: (r) => <PersonCell person={ r.person } showEmail={ false } note={ r.isHost ? 'Host' : undefined } /> },
         {
-            key: 'participant',
-            caption: 'Participant',
-            width: 240,
-            grow: 1,
-            fix: 'left',
-            alignSelf: 'center',
-            render: (r) => <PersonCell person={ personById(r.participantId) } showEmail={ false } />,
-        },
-        {
-            key: 'entry',
-            caption: 'Entry scan',
-            width: 120,
-            alignSelf: 'center',
+            key: 'entry', caption: 'Entry scan', width: 130, alignSelf: 'center',
             render: (r) => (
                 <div className="cell-stack">
-                    <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">
-                        {formatScanTime(r.entryScan)}
-                    </Text>
-                    {r.entryScan && (
-                        <Text size="none" fontSize="12" lineHeight="18" color="secondary">
-                            {r.entryScan.validationStatus}
+                    <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">{scanTime(r.record.entryScan)}</Text>
+                    {r.record.entryScan && <Text size="none" fontSize="12" lineHeight="18" color="secondary">{r.record.entryScan.validationStatus}</Text>}
+                </div>
+            ),
+        },
+        {
+            key: 'exit', caption: 'Exit scan', width: 130, alignSelf: 'center',
+            render: (r) => (
+                <div className="cell-stack">
+                    <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">{scanTime(r.record.exitScan)}</Text>
+                    {r.record.exitScan && <Text size="none" fontSize="12" lineHeight="18" color="secondary">{r.record.exitScan.validationStatus}</Text>}
+                </div>
+            ),
+        },
+        {
+            key: 'validation', caption: 'Validation', width: 170, alignSelf: 'center',
+            render: (r) => (r.record.validationStatus
+                ? <StatusIndicator caption={ r.record.validationStatus } color={ validationTone[r.record.validationStatus] } size="24" fill="outline" />
+                : <Text size="none" fontSize="14" lineHeight="18" color="tertiary">—</Text>),
+        },
+        {
+            key: 'status', caption: 'Attendance', width: 220, alignSelf: 'center',
+            render: (r) => (
+                <div className="cell-stack cell-stack--wrap">
+                    <StatusIndicator caption={ r.record.attendanceStatus } color={ attendanceTone[r.record.attendanceStatus] } size="24" fill={ r.record.attendanceStatus === 'Present' ? 'solid' : 'outline' } />
+                    {r.record.manualOverride && (
+                        <Text size="none" fontSize="12" lineHeight="18" color="secondary" rawProps={ { title: r.record.overrideReason ?? '' } }>
+                            Set manually: {r.record.overrideReason}
                         </Text>
                     )}
                 </div>
             ),
         },
         {
-            key: 'exit',
-            caption: 'Exit scan',
-            width: 120,
-            alignSelf: 'center',
-            render: (r) => (
-                <div className="cell-stack">
-                    <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">
-                        {formatScanTime(r.exitScan)}
-                    </Text>
-                    {r.exitScan && (
-                        <Text size="none" fontSize="12" lineHeight="18" color="secondary">
-                            {r.exitScan.validationStatus}
-                        </Text>
-                    )}
-                </div>
-            ),
-        },
-        {
-            key: 'validation',
-            caption: 'Validation',
-            width: 160,
-            alignSelf: 'center',
-            render: (r) => r.validationStatus ? (
-                <StatusIndicator
-                    caption={ r.validationStatus }
-                    color={ validationTone[r.validationStatus] || 'neutral' }
-                    size="24"
-                    fill="outline"
-                />
-            ) : <Text size="none" fontSize="14" lineHeight="18" color="tertiary">—</Text>,
-        },
-        {
-            key: 'status',
-            caption: 'Attendance',
-            width: 140,
-            alignSelf: 'center',
-            render: (r) => (
-                <StatusIndicator
-                    caption={ r.attendanceStatus }
-                    color={ attendanceTone[r.attendanceStatus] }
-                    size="24"
-                    fill={ r.attendanceStatus === 'Present' ? 'solid' : 'outline' }
-                />
-            ),
-        },
-        {
-            key: 'actions',
-            width: 54,
-            fix: 'right',
-            alignSelf: 'center',
-            allowResizing: false,
-            render: (r) => (
+            key: 'actions', width: 54, fix: 'right', alignSelf: 'center', allowResizing: false,
+            render: (r) => (r.isHost ? null : (
                 <Dropdown
                     placement="bottom-end"
-                    renderTarget={ (p) => <IconButton icon={ MoreIcon } color="secondary" rawProps={ { 'aria-label': 'Actions' } } { ...p } /> }
+                    renderTarget={ (p) => <IconButton icon={ MoreIcon } color="secondary" rawProps={ { 'aria-label': `Actions for ${r.person.name}` } } { ...p } /> }
                     renderBody={ (p) => (
                         <DropdownMenuBody { ...p }>
-                            <DropdownMenuButton caption="Mark as Present" icon={ CheckIcon } onClick={ () => handleReview(r) } />
-                            <DropdownMenuButton caption="Mark as Absent" icon={ CloseIcon } onClick={ () => handleReview(r) } />
-                            <DropdownMenuButton caption="View details" icon={ EditIcon } onClick={ () => handleReview(r) } />
+                            {!finalized && <DropdownMenuButton caption="Mark as present" icon={ CheckIcon } onClick={ () => setEditing({ row: r, status: 'Present' }) } />}
+                            {!finalized && <DropdownMenuButton caption="Mark as absent" icon={ CloseIcon } onClick={ () => setEditing({ row: r, status: 'Absent' }) } />}
+                            <DropdownMenuButton caption="View details" icon={ EditIcon } onClick={ () => setEditing({ row: r, status: r.record.attendanceStatus === 'Absent' ? 'Absent' : 'Present' }) } />
                         </DropdownMenuBody>
                     ) }
                 />
-            ),
+            )),
         },
-    ], []);
+    ], [finalized]);
 
-    if (!meeting) {
-        return <AppShell><Text>Meeting not found</Text></AppShell>;
+    if (!hasQr(meeting.attendanceMethod)) {
+        return <>{header}<NotApplicable meetingId={ meeting.id } title="Attendance is not tracked" description="This meeting does not use QR attendance, so there is nothing to review." /></>;
     }
 
-    const permissions = getMeetingPermissions(meeting);
-    if (!permissions.canReviewAttendance) {
-        return (
-            <AppShell>
-                <PageHeader
-                    title="Access Denied"
-                    backTo={ { label: 'Meeting details', path: `/meetings/${id}` } }
-                />
-                <EmptyState
-                    icon={ ErrorIcon }
-                    title="Access Denied"
-                    description="Only the meeting host can review and finalize attendance records."
-                    actionLabel="Back to meeting"
-                    onAction={ () => navigate(`/meetings/${id}`) }
-                />
-                <DemoBar options={ ATTENDANCE_REVIEW_STATES } value={ state } onChange={ setState } />
-            </AppShell>
-        );
-    }
+    const exportCsv = () => downloadCsv(
+        `attendance-${fileSlug(meeting.title)}-${meeting.date}.csv`,
+        ['Name', 'Email', 'Entry scan', 'Exit scan', 'Validation', 'Attendance', 'Override reason'],
+        rows.map((r) => [r.person.name, r.person.email, r.record.entryScan ? formatDateTime(r.record.entryScan.scannedAt) : '', r.record.exitScan ? formatDateTime(r.record.exitScan.scannedAt) : '', r.record.validationStatus, r.record.attendanceStatus, r.record.overrideReason]),
+    );
 
-    if (state === 'loading') {
-        return (
-            <AppShell>
-                <PageHeader
-                    title={ meeting.title }
-                    subtitle="Attendance Review"
-                    backTo={ { label: 'Meeting details', path: `/meetings/${id}` } }
-                />
-                <Panel background="surface-main" shadow cx="card">
-                    <SkeletonRows rows={ 6 } cols={ 6 } />
-                </Panel>
-                <DemoBar options={ ATTENDANCE_REVIEW_STATES } value={ state } onChange={ setState } />
-            </AppShell>
-        );
-    }
+    const finalize = async () => {
+        setFinalizing(true);
+        try {
+            await api.finalizeAttendance(meeting.id);
+            notify.success('Attendance finalized.');
+            setConfirmFinalize(false);
+        } catch (e) {
+            notify.error(errorMessage(e));
+        } finally {
+            setFinalizing(false);
+        }
+    };
 
-    if (state === 'finalized') {
-        return (
-            <AppShell>
-                <PageHeader
-                    title={ meeting.title }
-                    subtitle="Attendance Review"
-                    backTo={ { label: 'Meeting details', path: `/meetings/${id}` } }
-                />
-                <SuccessAlert>
-                    <Text size="none" fontSize="14" lineHeight="18">
-                        Attendance has been finalized. {presentCount} of {totalCount} participants marked as Present.
-                    </Text>
-                </SuccessAlert>
-                <EmptyState
-                    icon={ CheckIcon }
-                    title="Attendance finalized"
-                    description="All attendance records have been reviewed and finalized. Participants have been notified of their attendance status."
-                    actionLabel="Back to meeting"
-                    onAction={ () => navigate(`/meetings/${id}`) }
-                    compact
-                />
-                <DemoBar options={ ATTENDANCE_REVIEW_STATES } value={ state } onChange={ setState } />
-            </AppShell>
-        );
-    }
+    const blocker = finalized
+        ? null
+        : !ended
+            ? 'You can finalize attendance after the meeting has ended.'
+            : stats.needsReview > 0
+                ? `Resolve the ${stats.needsReview} participant${stats.needsReview > 1 ? 's' : ''} marked Needs review before finalizing.`
+                : null;
 
     return (
-        <AppShell>
-            <PageHeader
-                title={ meeting.title }
-                subtitle="Attendance Review"
-                backTo={ { label: 'Meeting details', path: `/meetings/${id}` } }
-            />
-
-            {needsReviewCount > 0 && state === 'review-needed' && (
-                <WarningAlert>
-                    <Text size="none" fontSize="14" lineHeight="18">
-                        {needsReviewCount} participant{needsReviewCount > 1 ? 's' : ''} need{needsReviewCount === 1 ? 's' : ''} review. Mark them as Present or Absent with a reason before finalizing.
-                    </Text>
-                </WarningAlert>
-            )}
+        <>
+            {header}
+            <div className="form-alerts">
+                {meeting.status === 'Cancelled' && <ErrorAlertLine>This meeting was cancelled.</ErrorAlertLine>}
+                {finalized && <SuccessAlertLine>Attendance finalized{finalizedAt ? ` on ${formatDateTime(finalizedAt)}` : ''}. {stats.present} of {stats.total} participants marked as Present.</SuccessAlertLine>}
+                {!ended && (
+                    <WarningAlertLine actions={ flags.canEnd ? [{ name: 'END MEETING', action: () => setConfirmEnd(true) }] : undefined }>
+                        {meeting.status === 'In progress' ? 'The meeting is still in progress. This is a live view; you can finalize once it has ended.' : 'The meeting has not started yet. Scans will appear here as they arrive.'}
+                    </WarningAlertLine>
+                )}
+                {!finalized && stats.needsReview > 0 && (
+                    <WarningAlertLine>
+                        {stats.needsReview} participant{stats.needsReview > 1 ? 's' : ''} need{stats.needsReview === 1 ? 's' : ''} review. Mark them as Present or Absent with a reason before finalizing.
+                    </WarningAlertLine>
+                )}
+            </div>
 
             <Panel background="surface-main" shadow cx="card">
                 <div className="card__head">
-                    <Text size="none" fontSize="18" lineHeight="24" fontWeight="600">Attendance Records</Text>
-                    <Text size="none" fontSize="14" lineHeight="18" color="secondary">
-                        {presentCount} / {totalCount} present
-                    </Text>
+                    <Text size="none" fontSize="18" lineHeight="24" fontWeight="600">Attendance records</Text>
+                    <Button caption="Export CSV" fill="outline" color="secondary" size="30" onClick={ exportCsv } isDisabled={ rows.length === 0 } />
+                </div>
+                <div className="chips chips--summary" aria-label="Attendance summary" role="group">
+                    <Badge caption={ `${stats.present} present` } size="24" color="success" fill="outline" />
+                    <Badge caption={ `${stats.absent} absent` } size="24" color="critical" fill="outline" />
+                    <Badge caption={ `${stats.needsReview} needs review` } size="24" color="warning" fill="outline" />
+                    <Badge caption={ `${stats.notMarked} not marked` } size="24" color="neutral" fill="outline" />
                 </div>
 
-                <div className="table-wrap" style={ { height: records.length * 48 + 60 } }>
-                    <DataTable
-                        { ...view.getListProps() }
-                        getRows={ view.getVisibleRows }
-                        value={ tableState }
-                        onValueChange={ setTableState }
-                        columns={ columns }
-                        headerTextCase="upper"
-                        size="48"
-                        border={ false }
-                        showColumnsConfig={ false }
-                    />
-                </div>
+                {rows.length === 0 ? (
+                    <EmptyState icon={ GroupIcon } title="No participants" description="There is nobody to review for this meeting." compact />
+                ) : (
+                    <div className="table-wrap" style={ { height: rows.length * 48 + 60 } }>
+                        <DataTable { ...view.getListProps() } getRows={ view.getVisibleRows } value={ tableState } onValueChange={ setTableState } columns={ columns } headerTextCase="upper" size="48" border={ false } showColumnsConfig={ false } />
+                    </div>
+                )}
 
                 <div className="table-foot">
-                    <Text size="none" fontSize="14" lineHeight="18" color="secondary">
-                        Showing {records.length} of {records.length}
-                    </Text>
-                    <Button
-                        caption="Finalize Attendance"
-                        color="primary"
-                        isDisabled={ needsReviewCount > 0 || state === 'finalizing' }
-                        onClick={ handleFinalize }
-                    />
+                    <Text size="none" fontSize="14" lineHeight="18" color="secondary">Showing {rows.length} of {rows.length}</Text>
+                    {!finalized && (
+                        <div className="review-foot">
+                            <Button caption="Finalize attendance" color="primary" isDisabled={ !!blocker } onClick={ () => setConfirmFinalize(true) } rawProps={ { 'aria-describedby': blocker ? 'finalize-hint' : undefined } } />
+                            {blocker && <Text size="none" fontSize="12" lineHeight="18" color="secondary" rawProps={ { id: 'finalize-hint' } }>{blocker}</Text>}
+                        </div>
+                    )}
                 </div>
             </Panel>
 
-            {state === 'reviewing' && reviewingRecord && (
+            {editing && <OverrideDialog key={ editing.row.record.participantId } meetingId={ meeting.id } row={ editing.row } initial={ editing.status } readOnly={ finalized } onClose={ () => setEditing(null) } />}
+
+            {confirmFinalize && (
                 <Dialog
-                    title="Update attendance"
-                    onClose={ () => { setReviewingRecord(null); setState('review-needed'); } }
-                    footer={
-                        <FormActions align="end">
-                            <Button caption="Cancel" fill="outline" color="secondary" onClick={ () => { setReviewingRecord(null); setState('review-needed'); } } />
-                            <SubmitButton
-                                caption="Save"
-                                onClick={ handleSaveOverride }
-                                isDisabled={ !manualReason.trim() }
-                            />
-                        </FormActions>
-                    }
+                    title="Finalize attendance?"
+                    onClose={ finalizing ? () => undefined : () => setConfirmFinalize(false) }
+                    footer={ (
+                        <>
+                            <Button caption="Cancel" fill="outline" color="secondary" isDisabled={ finalizing } onClick={ () => setConfirmFinalize(false) } />
+                            <SubmitButton caption="Finalize attendance" pendingCaption="Finalizing..." pending={ finalizing } onClick={ finalize } />
+                        </>
+                    ) }
                 >
                     <div className="stack">
-                        <PersonCell person={ personById(reviewingRecord.participantId) } />
-
-                        <div className="detail-grid">
-                            <div>
-                                <Text size="none" fontSize="12" lineHeight="18" color="secondary">Entry scan</Text>
-                                <Text size="none" fontSize="14" lineHeight="18">
-                                    {formatScanTime(reviewingRecord.entryScan)}
-                                </Text>
-                            </div>
-                            <div>
-                                <Text size="none" fontSize="12" lineHeight="18" color="secondary">Exit scan</Text>
-                                <Text size="none" fontSize="14" lineHeight="18">
-                                    {formatScanTime(reviewingRecord.exitScan)}
-                                </Text>
-                            </div>
-                        </div>
-
-                        {reviewingRecord.validationStatus && (
-                            <WarningAlert>
-                                <Text size="none" fontSize="14" lineHeight="18">
-                                    Validation issue: {reviewingRecord.validationStatus}
-                                </Text>
-                            </WarningAlert>
-                        )}
-
-                        <Field label="Attendance status" required>
-                            <RadioGroup
-                                items={ [
-                                    { id: 'Present', name: 'Present - Participant attended the meeting' },
-                                    { id: 'Absent', name: 'Absent - Participant did not attend' },
-                                ] }
-                                value={ manualStatus }
-                                onValueChange={ (v) => setManualStatus(v as AttendanceStatus) }
-                                direction="vertical"
-                            />
-                        </Field>
-
-                        <Field
-                            label="Reason"
-                            required
-                            hint="Explain why you're overriding the automatic status"
-                            error={ !manualReason.trim() ? 'Reason is required for manual override' : undefined }
-                        >
-                            <TextArea
-                                value={ manualReason }
-                                onValueChange={ setManualReason }
-                                rows={ 3 }
-                                placeholder="e.g., Left early due to emergency"
-                            />
-                        </Field>
+                        <Text size="none" fontSize="14" lineHeight="24">
+                            {stats.present} of {stats.total} participants are marked Present.
+                            {stats.notMarked > 0 && ` ${stats.notMarked} participant${stats.notMarked > 1 ? 's' : ''} who did not scan will be recorded as Absent.`}
+                        </Text>
+                        <Text size="none" fontSize="14" lineHeight="24" color="secondary">Once finalized, attendance can no longer be changed.</Text>
                     </div>
                 </Dialog>
             )}
 
-            <DemoBar options={ ATTENDANCE_REVIEW_STATES } value={ state } onChange={ setState } />
-        </AppShell>
+            {confirmEnd && (
+                <Dialog
+                    title="End this meeting?"
+                    onClose={ () => setConfirmEnd(false) }
+                    footer={ (
+                        <>
+                            <Button caption="Keep running" fill="outline" color="secondary" onClick={ () => setConfirmEnd(false) } />
+                            <SubmitButton caption="End meeting" pendingCaption="Ending..." pending={ act.busy === 'end' } color="critical" onClick={ async () => { if (await act.end()) setConfirmEnd(false); } } />
+                        </>
+                    ) }
+                >
+                    <Text size="none" fontSize="14" lineHeight="24">Any open QR session is closed and participants can no longer scan. You can then finish the review and finalize attendance.</Text>
+                </Dialog>
+            )}
+        </>
+    );
+}
+
+function OverrideDialog({ meetingId, row, initial, readOnly, onClose }: { meetingId: number; row: Row; initial: Decision; readOnly: boolean; onClose: () => void }) {
+    const notify = useNotify();
+    const { record, person } = row;
+    const [status, setStatus] = useState<Decision>(initial);
+    const [reason, setReason] = useState('');
+    const [touched, setTouched] = useState(false);
+    const [pending, setPending] = useState(false);
+    const [serverError, setServerError] = useState<string | null>(null);
+
+    const reasonError = touched && !reason.trim() ? 'Reason is required for manual override' : undefined;
+
+    const save = async () => {
+        setTouched(true);
+        if (!reason.trim()) return;
+        setPending(true);
+        setServerError(null);
+        try {
+            await api.overrideAttendance(meetingId, record.participantId, status, reason);
+            notify.success(`${person.name} marked as ${status}.`);
+            onClose();
+        } catch (e) {
+            setServerError(isApiError(e) && e.code === 'VALIDATION' ? 'Reason is required for manual override' : errorMessage(e));
+            setPending(false);
+        }
+    };
+
+    return (
+        <Dialog
+            title={ readOnly ? 'Attendance details' : 'Update attendance' }
+            onClose={ pending ? () => undefined : onClose }
+            footer={ readOnly ? (
+                <Button caption="Close" color="primary" onClick={ onClose } />
+            ) : (
+                <>
+                    <Button caption="Cancel" fill="outline" color="secondary" isDisabled={ pending } onClick={ onClose } />
+                    <SubmitButton caption="Save" pendingCaption="Saving..." pending={ pending } onClick={ save } />
+                </>
+            ) }
+        >
+            <div className="stack">
+                <PersonCell person={ person } />
+                {serverError && <ErrorAlertLine>{serverError}</ErrorAlertLine>}
+                <div className="detail-grid">
+                    <div>
+                        <Text size="none" fontSize="12" lineHeight="18" color="secondary">Entry scan</Text>
+                        <Text size="none" fontSize="14" lineHeight="18">{scanTime(record.entryScan)}</Text>
+                    </div>
+                    <div>
+                        <Text size="none" fontSize="12" lineHeight="18" color="secondary">Exit scan</Text>
+                        <Text size="none" fontSize="14" lineHeight="18">{scanTime(record.exitScan)}</Text>
+                    </div>
+                    <div>
+                        <Text size="none" fontSize="12" lineHeight="18" color="secondary">Current status</Text>
+                        <StatusIndicator caption={ record.attendanceStatus } color={ attendanceTone[record.attendanceStatus] } size="24" fill="outline" />
+                    </div>
+                </div>
+                {record.validationStatus && record.validationStatus !== 'Valid' && record.validationStatus !== 'Manual Override' && (
+                    <WarningAlertLine>Validation issue: {record.validationStatus}</WarningAlertLine>
+                )}
+                {record.manualOverride && <Text size="none" fontSize="14" lineHeight="18" color="secondary">Set manually: {record.overrideReason}</Text>}
+
+                {!readOnly && (
+                    <>
+                        <Field label="Attendance status" required>
+                            <RadioGroup
+                                items={ [
+                                    { id: 'Present', name: 'Present - participant attended the meeting' },
+                                    { id: 'Absent', name: 'Absent - participant did not attend' },
+                                ] }
+                                value={ status }
+                                onValueChange={ (v) => setStatus(v as Decision) }
+                                direction="vertical"
+                            />
+                        </Field>
+                        <Field label="Reason" htmlFor="override-reason" required hint="Explain why you are overriding the automatic status." error={ reasonError }>
+                            <TextArea
+                                id="override-reason"
+                                value={ reason }
+                                onValueChange={ (v) => setReason(v ?? '') }
+                                onBlur={ () => setTouched(true) }
+                                rows={ 3 }
+                                maxLength={ 300 }
+                                placeholder="e.g. Left early due to an emergency"
+                                isInvalid={ !!reasonError }
+                                isDisabled={ pending }
+                            />
+                        </Field>
+                    </>
+                )}
+            </div>
+        </Dialog>
     );
 }

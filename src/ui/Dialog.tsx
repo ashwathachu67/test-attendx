@@ -15,8 +15,9 @@ interface DialogProps {
  */
 export function Dialog({ title, onClose, children, footer, width = 480 }: DialogProps) {
     return (
-        <ModalBlocker key="dialog" isActive zIndex={ 1000 } abort={ onClose } success={ onClose } parameters={ {} } rawProps={ { role: 'dialog', 'aria-modal': true, 'aria-label': title } }>
-            <ModalWindow width={ width }>
+        <ModalBlocker key="dialog" isActive zIndex={ 1000 } abort={ onClose } success={ onClose } parameters={ {} }>
+            {/* ModalWindow already renders role="dialog"; give that element the accessible name. */}
+            <ModalWindow width={ width } rawProps={ { 'aria-label': title, 'aria-modal': true } }>
                 <ModalHeader title={ title } onClose={ onClose } borderBottom />
                 <div className="dialog__body">{children}</div>
                 <ModalFooter borderTop>{footer}</ModalFooter>

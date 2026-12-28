@@ -1,689 +1,253 @@
-import { useMemo, useState } from 'react';
-import { Button, Panel, PickerInput, Text, TextInput, DatePicker, TimePicker, Switch } from '@epam/uui';
+import React, { useMemo, useState } from 'react';
 import { useArrayDataSource } from '@epam/uui-core';
-import { Room, rooms, meetings, equipmentOptions } from '../../data';
+import { Badge, Button, DatePicker, NumericInput, Panel, PickerInput, Switch, Text, TextInput, TimePicker } from '@epam/uui';
+import { api } from '../../api/client';
+import type { Booking } from '../../api/client';
+import { useLiveQuery } from '../../state/useLiveQuery';
+import { DAY_END_HOUR, DAY_START_HOUR, equipmentOptions } from '../../domain/reference';
+import { addDays, formatDate, minutesOf, overlaps, pickerToTime, todayStr } from '../../domain/time';
+import type { TimeOfDay } from '../../domain/time';
+import type { Room } from '../../domain/types';
 import { LocationIcon } from '../../icons';
+import { Field } from '../../ui/FormKit';
+import { ErrorAlertLine } from '../../ui/Alerts';
 
 interface RoomFinderProps {
-    selectedOffice: string | null;
-    selectedDate: string | null;
-    startTime: { hours: number; minutes: number } | null;
-    endTime: { hours: number; minutes: number } | null;
-    capacity: number;
-    duration: number;
-    invitees: number[];
-    onOfficeChange: (office: string | null) => void;
-    onRoomSelect: (roomId: number) => void;
-    onDurationChange: (duration: number) => void;
-    onDateChange: (date: string | null) => void;
-    onStartTimeChange: (time: { hours: number; minutes: number } | null) => void;
-    onEndTimeChange: (time: { hours: number; minutes: number } | null) => void;
+    rooms: Room[];
+    building: string | null;
+    date: string | null;
+    start: TimeOfDay | null;
+    end: TimeOfDay | null;
+    /** People who need a seat, host included. */
+    attendees: number;
     selectedRoomId: number | null;
+    /** The meeting being edited, so it does not block its own slot. */
+    excludeMeetingId?: number;
+    onBuildingChange: (building: string | null) => void;
+    onDateChange: (date: string | null) => void;
+    onTimeChange: (start: TimeOfDay | null, end: TimeOfDay | null) => void;
+    /** "Book" on a result card: choose the room and go back to the form. */
+    onBook: (roomId: number) => void;
+    /** A slot dragged on the scheduler: choose room, date and time without leaving the finder. */
+    onPick: (roomId: number, date: string, start: TimeOfDay, end: TimeOfDay) => void;
 }
 
-export function RoomFinder({
-    selectedOffice,
-    selectedDate,
-    startTime,
-    endTime,
-    capacity,
-    duration,
-    invitees,
-    onOfficeChange,
-    onRoomSelect,
-    onDurationChange,
-    onDateChange,
-    onStartTimeChange,
-    onEndTimeChange,
-    selectedRoomId,
-}: RoomFinderProps) {
-    const [searchQuery, setSearchQuery] = useState('');
+interface Drag { roomId: number; day: string; from: number; to: number }
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const hhmm = (min: number) => `${pad(Math.floor(min / 60))}:${pad(min % 60)}`;
+const timezone = (() => {
+    try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+        return 'local time';
+    }
+})();
+
+export function RoomFinder({ rooms, building, date, start, end, attendees, selectedRoomId, excludeMeetingId, onBuildingChange, onDateChange, onTimeChange, onBook, onPick }: RoomFinderProps) {
+    const [search, setSearch] = useState('');
     const [minCapacity, setMinCapacity] = useState<number | null>(null);
-    const [selectedEquipment, setSelectedEquipment] = useState<string[]>([]);
+    const [equipment, setEquipment] = useState<string[]>([]);
     const [workHoursOnly, setWorkHoursOnly] = useState(true);
-    const [isDragging, setIsDragging] = useState(false);
-    const [dragStart, setDragStart] = useState<{ day: string; hour: number } | null>(null);
-    const [dragEnd, setDragEnd] = useState<{ day: string; hour: number } | null>(null);
+    const [drag, setDrag] = useState<Drag | null>(null);
 
+    const activeRooms = useMemo(() => rooms.filter((r) => r.active), [rooms]);
+    const buildingItems = useMemo(() => Array.from(new Set(activeRooms.map((r) => r.building))).sort().map((b) => ({ id: b, name: b })), [activeRooms]);
+    const buildingDs = useArrayDataSource<{ id: string; name: string }, string, unknown>({ items: buildingItems }, [buildingItems]);
+    const equipmentItems = useMemo(() => equipmentOptions.map((e) => ({ id: e, name: e })), []);
+    const equipmentDs = useArrayDataSource<{ id: string; name: string }, string, unknown>({ items: equipmentItems }, [equipmentItems]);
 
-    const buildings = useMemo(() =>
-        Array.from(new Set(rooms.map((r) => r.building))).sort(),
-    []);
-
-    const buildingItems = useMemo(() =>
-        buildings.map((b) => ({ id: b, name: b })),
-    [buildings]);
-
-    const buildingsDs = useArrayDataSource<{ id: string; name: string }, string, unknown>({
-        items: buildingItems
-    }, [buildingItems]);
-
-    const equipmentItems = useMemo(() =>
-        equipmentOptions.map((e) => ({ id: e, name: e })),
-    []);
-
-    const equipmentDs = useArrayDataSource<{ id: string; name: string }, string, unknown>({
-        items: equipmentItems
-    }, [equipmentItems]);
-
-    // Generate days for the scheduler (4 days visible)
+    // Four days starting at the chosen date.
     const days = useMemo(() => {
-        const baseDate = selectedDate ? new Date(selectedDate) : new Date();
-        const result = [];
+        const first = date ?? todayStr();
+        return Array.from({ length: 4 }, (_, i) => { const d = addDays(first, i); return { date: d, label: formatDate(d) }; });
+    }, [date]);
 
-        for (let i = 0; i < 4; i++) {
-            const date = new Date(baseDate);
-            date.setDate(date.getDate() + i);
-            const dateStr = date.toISOString().split('T')[0];
+    const bookings = useLiveQuery(() => api.listBookings({ from: days[0].date }), [days[0].date]);
+    const all: Booking[] = useMemo(() => (bookings.data ?? []).filter((b) => b.meetingId !== excludeMeetingId), [bookings.data, excludeMeetingId]);
 
-            const label = date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-
-            result.push({ label, date: dateStr });
-        }
-
-        return result;
-    }, [selectedDate]);
-
-    // Generate time slots based on work hours setting
     const hours = useMemo(() => {
-        const result = [];
-        const start = workHoursOnly ? 9 : 0;
-        const end = workHoursOnly ? 18 : 23;
-        for (let h = start; h <= end; h++) {
-            result.push(h);
-        }
-        return result;
+        const from = workHoursOnly ? DAY_START_HOUR : 0;
+        const to = workHoursOnly ? DAY_END_HOUR : 24;
+        return Array.from({ length: to - from }, (_, i) => from + i);
     }, [workHoursOnly]);
 
-    const selectedRoom = useMemo(() =>
-        selectedRoomId ? rooms.find((r) => r.id === selectedRoomId) : null,
-    [selectedRoomId]);
+    const startMin = start ? start.hours * 60 + start.minutes : null;
+    const endMin = end ? end.hours * 60 + end.minutes : null;
+    const slotSet = !!date && startMin !== null && endMin !== null && endMin > startMin;
+    const duration = startMin !== null && endMin !== null && endMin > startMin ? endMin - startMin : null;
 
-    // Check if a room is busy
-    const isRoomBusy = (roomId: number, day: string, hour: number): boolean => {
-        const formattedDate = formatDateForComparison(day);
-        const roomMeetings = meetings.filter(
-            (m) => m.roomId === roomId && m.date === formattedDate && m.status !== 'Cancelled'
-        );
+    const bookingsFor = (roomId: number, day: string) => all.filter((b) => b.roomId === roomId && b.date === day);
+    const isBusy = (roomId: number, day: string, hour: number) => bookingsFor(roomId, day).some((b) => overlaps(hour * 60, hour * 60 + 60, minutesOf(b.start), minutesOf(b.end)));
+    const slotConflict = (room: Room): Booking | undefined => (slotSet ? bookingsFor(room.id, date!).find((b) => overlaps(startMin!, endMin!, minutesOf(b.start), minutesOf(b.end))) : undefined);
 
-        for (const meeting of roomMeetings) {
-            const [startH] = meeting.start.split(':').map(Number);
-            const [endH, endM] = meeting.end.split(':').map(Number);
-            const meetingStart = startH;
-            const meetingEnd = endM > 0 ? endH + 1 : endH;
+    const results = useMemo(() => {
+        if (!building) return [];
+        return activeRooms
+            .filter((r) => r.building === building)
+            .filter((r) => !search.trim() || r.name.toLowerCase().includes(search.trim().toLowerCase()))
+            .filter((r) => (minCapacity === null || r.capacity >= minCapacity) && r.capacity >= attendees)
+            .filter((r) => equipment.every((e) => r.equipment.includes(e)))
+            .map((r) => ({ room: r, conflict: slotConflict(r) }))
+            .sort((a, b) => Number(!!a.conflict) - Number(!!b.conflict) || a.room.name.localeCompare(b.room.name));
+        // slotConflict closes over bookings and the chosen slot.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [building, activeRooms, search, minCapacity, attendees, equipment, all, date, startMin, endMin]);
 
-            if (hour >= meetingStart && hour < meetingEnd) {
-                return true;
-            }
+    const gridRooms = results.map((r) => r.room);
+
+    // --- drag to choose a free slot on a room's row ---
+    const begin = (room: Room, day: string, hour: number) => { if (!isBusy(room.id, day, hour)) setDrag({ roomId: room.id, day, from: hour, to: hour }); };
+    const extend = (room: Room, day: string, hour: number) => {
+        if (!drag || drag.roomId !== room.id || drag.day !== day) return;
+        const lo = Math.min(drag.from, hour);
+        const hi = Math.max(drag.from, hour);
+        for (let h = lo; h <= hi; h += 1) if (isBusy(room.id, day, h)) return; // never drag across a booking
+        setDrag({ ...drag, to: hour });
+    };
+    const commit = () => {
+        if (drag) {
+            const lo = Math.min(drag.from, drag.to);
+            const hi = Math.max(drag.from, drag.to) + 1;
+            onPick(drag.roomId, drag.day, { hours: lo, minutes: 0 }, hi >= 24 ? { hours: 23, minutes: 59 } : { hours: hi, minutes: 0 });
         }
-
-        return false;
+        setDrag(null);
     };
 
-    const handleMouseDown = (day: string, hour: number) => {
-        setIsDragging(true);
-        setDragStart({ day, hour });
-        setDragEnd({ day, hour });
+    const inSelection = (roomId: number, day: string, hour: number) => {
+        if (drag) return drag.roomId === roomId && drag.day === day && hour >= Math.min(drag.from, drag.to) && hour <= Math.max(drag.from, drag.to);
+        return slotSet && roomId === selectedRoomId && day === date && overlaps(hour * 60, hour * 60 + 60, startMin!, endMin!);
     };
 
-    const handleMouseEnter = (day: string, hour: number) => {
-        if (isDragging && dragStart && dragStart.day === day) {
-            setDragEnd({ day, hour });
-        }
+    const setDuration = (minutes: number | null) => {
+        if (startMin === null || !minutes || minutes < 15) return;
+        const e = Math.min(startMin + minutes, 24 * 60 - 1);
+        onTimeChange(start, { hours: Math.floor(e / 60), minutes: e % 60 });
     };
 
-    const handleMouseUp = () => {
-        if (isDragging && dragStart && dragEnd && dragStart.day === dragEnd.day) {
-            const startHour = Math.min(dragStart.hour, dragEnd.hour);
-            const endHour = Math.max(dragStart.hour, dragEnd.hour) + 1;
-
-            // Update the date and time in the filters
-            onDateChange?.(dragStart.day);
-            onStartTimeChange?.({ hours: startHour, minutes: 0 });
-            onEndTimeChange?.({ hours: endHour, minutes: 0 });
-
-            // Calculate and update duration
-            onDurationChange?.(endHour - startHour);
-        }
-        setIsDragging(false);
-        setDragStart(null);
-        setDragEnd(null);
+    const changeStart = (t: TimeOfDay | null) => {
+        if (!t) return onTimeChange(null, end);
+        const s = t.hours * 60 + t.minutes;
+        const keep = endMin !== null && endMin > s;
+        const e = keep ? end : { hours: Math.floor(Math.min(s + 60, 24 * 60 - 1) / 60), minutes: Math.min(s + 60, 24 * 60 - 1) % 60 };
+        onTimeChange(t, e);
     };
-
-    const isHourInSelection = (day: string, hour: number): boolean => {
-        if (isDragging && dragStart && dragEnd && dragStart.day === day && dragEnd.day === day) {
-            const start = Math.min(dragStart.hour, dragEnd.hour);
-            const end = Math.max(dragStart.hour, dragEnd.hour);
-            return hour >= start && hour <= end;
-        }
-
-        // Show current selection from form
-        if (selectedDate && startTime && endTime) {
-            const formDate = new Date(selectedDate).toISOString().split('T')[0];
-            if (formDate === day) {
-                return hour >= startTime.hours && hour < endTime.hours;
-            }
-        }
-
-        return false;
-    };
-
-    // Format date for comparison with meetings
-    const formatDateForComparison = (dateStr: string | null): string => {
-        if (!dateStr) return '';
-        const date = new Date(dateStr);
-        return date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-    };
-
-    // Check if room is available at the selected time
-    const isRoomAvailable = (room: Room): boolean => {
-        if (!selectedDate || !startTime || !endTime) return true;
-
-        const formattedDate = formatDateForComparison(selectedDate);
-        const roomMeetings = meetings.filter(
-            (m) => m.roomId === room.id && m.date === formattedDate && m.status !== 'Cancelled'
-        );
-
-        const requestStart = startTime.hours * 60 + startTime.minutes;
-        const requestEnd = endTime.hours * 60 + endTime.minutes;
-
-        for (const meeting of roomMeetings) {
-            const [mStartH, mStartM] = meeting.start.split(':').map(Number);
-            const [mEndH, mEndM] = meeting.end.split(':').map(Number);
-            const meetingStart = mStartH * 60 + mStartM;
-            const meetingEnd = mEndH * 60 + mEndM;
-
-            // Check for overlap
-            if (requestStart < meetingEnd && requestEnd > meetingStart) {
-                return false;
-            }
-        }
-        return true;
-    };
-
-    // Filter and display rooms
-    const filteredRooms = useMemo(() => {
-        if (!selectedOffice) return [];
-
-        return rooms
-            .filter((r) => {
-                // Filter by office
-                if (r.building !== selectedOffice) return false;
-
-                // Filter by search query (room name)
-                if (searchQuery && !r.name.toLowerCase().includes(searchQuery.toLowerCase())) {
-                    return false;
-                }
-
-                // Filter by minimum capacity
-                if (minCapacity !== null && r.capacity < minCapacity) return false;
-
-                // Filter by capacity (room must fit invitees + extra capacity requested)
-                const totalCapacityNeeded = invitees.length + capacity;
-                if (r.capacity < totalCapacityNeeded) return false;
-
-                // Filter by equipment
-                if (selectedEquipment.length > 0) {
-                    const hasAllEquipment = selectedEquipment.every((eq) => r.equipment.includes(eq));
-                    if (!hasAllEquipment) return false;
-                }
-
-                // Filter by status
-                if (r.status === 'Maintenance') return false;
-
-                return true;
-            })
-            .map((r) => ({
-                ...r,
-                isAvailable: isRoomAvailable(r),
-            }))
-            .sort((a, b) => {
-                // Sort available rooms first
-                if (a.isAvailable && !b.isAvailable) return -1;
-                if (!a.isAvailable && b.isAvailable) return 1;
-                return 0;
-            });
-    }, [selectedOffice, searchQuery, minCapacity, capacity, selectedEquipment, invitees.length, selectedDate, startTime, endTime]);
 
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', padding: '0' }}>
-            {/* Top section - Filters and Room List */}
-            <div style={{ display: 'flex', gap: '24px' }}>
-            {/* Left sidebar - Filters */}
-            <div style={{ width: '300px', flexShrink: 0 }}>
-                <Panel background="surface-main" shadow>
-                    <div style={{ padding: '24px' }}>
-                        <Text size="36" fontSize="18" lineHeight="24" fontWeight="600">
-                            Find meeting room
-                        </Text>
-
-                        <div style={{ marginTop: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                            <div>
-                                <Text size="24" fontSize="12" lineHeight="18" fontWeight="600" color="secondary">
-                                    OFFICES ({buildings.length})
-                                </Text>
-                                <div style={{ marginTop: '8px' }}>
-                                    <PickerInput<{ id: string; name: string }, string>
-                                        dataSource={buildingsDs}
-                                        value={selectedOffice as any}
-                                        onValueChange={(office) => onOfficeChange(office ?? null)}
-                                        selectionMode="single"
-                                        valueType="id"
-                                        getName={(b) => b.name}
-                                        entityName="office"
-                                        placeholder="Select office"
-                                        size="30"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <Text size="24" fontSize="12" lineHeight="18" fontWeight="600" color="secondary">
-                                    SEARCH BY NAME
-                                </Text>
-                                <div style={{ marginTop: '8px' }}>
-                                    <TextInput
-                                        value={searchQuery}
-                                        onValueChange={(v) => setSearchQuery(v ?? '')}
-                                        placeholder="Type room name"
-                                        size="30"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <Text size="24" fontSize="12" lineHeight="18" fontWeight="600" color="secondary">
-                                    DATE
-                                </Text>
-                                <div style={{ marginTop: '8px' }}>
-                                    <DatePicker
-                                        value={selectedDate}
-                                        onValueChange={onDateChange}
-                                        format="MMM D, YYYY"
-                                        size="30"
-                                        placeholder="Select date"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <Text size="24" fontSize="12" lineHeight="18" fontWeight="600" color="secondary">
-                                    TIME
-                                </Text>
-                                <div style={{ marginTop: '8px', display: 'flex', gap: '8px' }}>
-                                    <TimePicker
-                                        value={startTime}
-                                        onValueChange={onStartTimeChange}
-                                        format={24}
-                                        minutesStep={15}
-                                        size="30"
-                                    />
-                                    <TimePicker
-                                        value={endTime}
-                                        onValueChange={onEndTimeChange}
-                                        format={24}
-                                        minutesStep={15}
-                                        size="30"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <Text size="24" fontSize="12" lineHeight="18" fontWeight="600" color="secondary">
-                                    MIN CAPACITY
-                                </Text>
-                                <div style={{ marginTop: '8px' }}>
-                                    <TextInput
-                                        value={minCapacity !== null ? String(minCapacity) : ''}
-                                        onValueChange={(v) => {
-                                            if (!v) {
-                                                setMinCapacity(null);
-                                                return;
-                                            }
-                                            const num = parseInt(v);
-                                            if (!isNaN(num) && num > 0) {
-                                                setMinCapacity(num);
-                                            }
-                                        }}
-                                        placeholder="Enter min capacity"
-                                        size="30"
-                                        type="number"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <Text size="24" fontSize="12" lineHeight="18" fontWeight="600" color="secondary">
-                                    EQUIPMENT
-                                </Text>
-                                <div style={{ marginTop: '8px' }}>
-                                    <PickerInput<{ id: string; name: string }, string>
-                                        dataSource={equipmentDs}
-                                        value={selectedEquipment as any}
-                                        onValueChange={(eq) => setSelectedEquipment(eq ?? [])}
-                                        selectionMode="multi"
-                                        valueType="id"
-                                        getName={(e) => e.name}
-                                        entityName="equipment"
-                                        placeholder="Select equipment"
-                                        size="30"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <Text size="24" fontSize="12" lineHeight="18" fontWeight="600" color="secondary">
-                                    MEETING DURATION
-                                </Text>
-                                <div style={{ marginTop: '8px' }}>
-                                    <TextInput
-                                        value={duration > 0 ? String(duration) : ''}
-                                        onValueChange={(v) => {
-                                            if (!v) {
-                                                onDurationChange(0);
-                                                return;
-                                            }
-                                            const num = parseFloat(v);
-                                            if (!isNaN(num) && num > 0) {
-                                                onDurationChange(num);
-                                            }
-                                        }}
-                                        placeholder="Enter duration in hours"
-                                        size="30"
-                                        type="number"
-                                    />
-                                    <div style={{ marginTop: '4px' }}>
-                                        <Text size="24" fontSize="12" lineHeight="18" color="secondary">
-                                            hour(s)
-                                        </Text>
-                                    </div>
-                                </div>
-                            </div>
-
-
-                            <Button
-                                caption="Search"
-                                color="primary"
-                                fill="solid"
-                                size="36"
-                                cx={{ marginTop: '8px' }}
-                            />
-                        </div>
-                    </div>
-                </Panel>
-            </div>
-
-            {/* Right side - Room results */}
-            <div style={{ flex: 1, overflowY: 'auto', maxHeight: '600px' }}>
-                {!selectedOffice ? (
-                    <Panel background="surface-main" shadow style={{ padding: '48px', textAlign: 'center' }}>
-                        <Text size="36" fontSize="16" lineHeight="24" color="secondary">
-                            Select an office to view available rooms
-                        </Text>
-                    </Panel>
-                ) : filteredRooms.length === 0 ? (
-                    <Panel background="surface-main" shadow style={{ padding: '48px', textAlign: 'center' }}>
-                        <Text size="36" fontSize="16" lineHeight="24" color="secondary">
-                            No rooms available matching your criteria
-                        </Text>
-                    </Panel>
-                ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                        {filteredRooms.map((room) => (
-                            <Panel
-                                key={room.id}
-                                background="surface-main"
-                                shadow
-                                style={{
-                                    border: selectedRoomId === room.id ? '2px solid var(--uui-info-50)' : undefined,
-                                    opacity: room.isAvailable ? 1 : 0.7,
-                                }}
-                            >
-                                <div style={{ padding: '16px', display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
-                                    {/* Room image placeholder */}
-                                    <div
-                                        style={{
-                                            width: '120px',
-                                            height: '80px',
-                                            background: 'var(--uui-neutral-20)',
-                                            borderRadius: '6px',
-                                            flexShrink: 0,
-                                            backgroundImage: 'linear-gradient(135deg, var(--uui-neutral-20) 25%, transparent 25%), linear-gradient(225deg, var(--uui-neutral-20) 25%, transparent 25%), linear-gradient(45deg, var(--uui-neutral-20) 25%, transparent 25%), linear-gradient(315deg, var(--uui-neutral-20) 25%, var(--uui-neutral-10) 25%)',
-                                            backgroundSize: '20px 20px',
-                                            backgroundPosition: '0 0, 10px 0, 10px -10px, 0px 10px',
-                                        }}
-                                    />
-
-                                    {/* Room details */}
-                                    <div style={{ flex: 1 }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                                            <div
-                                                style={{
-                                                    width: '8px',
-                                                    height: '8px',
-                                                    borderRadius: '50%',
-                                                    background: room.isAvailable ? '#4CAF50' : '#FF9800',
-                                                }}
-                                            />
-                                            <Text size="24" fontSize="14" lineHeight="18" fontWeight="600" color="secondary">
-                                                {selectedDate ? formatDateForComparison(selectedDate) : 'Select a date'}
-                                            </Text>
-                                        </div>
-                                        <Text size="30" fontSize="16" lineHeight="24" fontWeight="600">
-                                            {room.name}
-                                        </Text>
-                                        <div style={{ marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                            <LocationIcon width={14} height={14} />
-                                            <Text size="24" fontSize="12" lineHeight="18" color="secondary">
-                                                {room.building}, Floor {room.floor} • Capacity {room.capacity}
-                                            </Text>
-                                        </div>
-                                        <Text size="24" fontSize="12" lineHeight="18" color="secondary">
-                                            {room.equipment.join(', ')}
-                                        </Text>
-                                        {startTime && endTime && (
-                                            <div style={{ marginTop: '8px' }}>
-                                                <Text size="24" fontSize="12" lineHeight="18">
-                                                    {`${String(startTime.hours).padStart(2, '0')}:${String(startTime.minutes).padStart(2, '0')}`} — {`${String(endTime.hours).padStart(2, '0')}:${String(endTime.minutes).padStart(2, '0')}`}
-                                                </Text>
-                                            </div>
-                                        )}
-                                        {!room.isAvailable && (
-                                            <div style={{ marginTop: '4px' }}>
-                                                <Text size="24" fontSize="12" lineHeight="18" color="secondary">
-                                                    Room is booked for this time slot
-                                                </Text>
-                                            </div>
-                                        )}
-                                    </div>
-
-                                    {/* Book button */}
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'flex-end' }}>
-                                        <Button
-                                            caption="Book"
-                                            color="primary"
-                                            fill="solid"
-                                            size="30"
-                                            onClick={() => onRoomSelect(room.id)}
-                                            isDisabled={!room.isAvailable}
-                                        />
-                                        <Button
-                                            caption="View Timeline"
-                                            fill="ghost"
-                                            size="24"
-                                            onClick={() => {
-                                                // Scroll to timeline section
-                                                document.querySelector('.timeline-section')?.scrollIntoView({ behavior: 'smooth' });
-                                            }}
-                                        />
-                                    </div>
-                                </div>
-                            </Panel>
-                        ))}
-                    </div>
-                )}
-            </div>
-        </div>
-
-
-            {filteredRooms.length > 0 && (
-                <div className="timeline-section">
-                <Panel background="surface-main" shadow>
-                    <div style={{ padding: '16px 24px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-                            <Text size="30" fontSize="16" lineHeight="24" fontWeight="600">
-                                Scheduler
-                            </Text>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                                <Switch
-                                    label="Work hours only"
-                                    value={workHoursOnly}
-                                    onValueChange={setWorkHoursOnly}
-                                    size="18"
+        <div className="rf">
+            <div className="rf__top">
+                <div className="rf__filters">
+                    <Panel background="surface-main" shadow>
+                        <div className="rf__filters-body">
+                            <Text size="36" fontSize="18" lineHeight="24" fontWeight="600" rawProps={ { role: 'heading', 'aria-level': 2 } }>Find a meeting room</Text>
+                            <Field label="Office" htmlFor="rf-office">
+                                <PickerInput<{ id: string; name: string }, string>
+                                    dataSource={ buildingDs } value={ building as string } onValueChange={ (b) => onBuildingChange(b ?? null) } selectionMode="single" valueType="id"
+                                    getName={ (b) => b.name } entityName="office" placeholder="Select office" size="30" rawProps={ { input: { id: 'rf-office' } } }
                                 />
-                                <Text size="24" fontSize="12" lineHeight="18" color="secondary">
-                                    Timezone by Kolkata (UTC+05:30)
-                                </Text>
-                                {selectedRoom && (
-                                    <Text size="24" fontSize="14" lineHeight="18">
-                                        {selectedRoom.building}, {selectedRoom.name}
+                            </Field>
+                            <Field label="Room name" htmlFor="rf-search">
+                                <TextInput id="rf-search" value={ search } onValueChange={ (v) => setSearch(v ?? '') } placeholder="Type a room name" size="30" />
+                            </Field>
+                            <Field label="Date" htmlFor="rf-date">
+                                <DatePicker id="rf-date" value={ date } onValueChange={ onDateChange } format="MMM D, YYYY" size="30" placeholder="Select date" />
+                            </Field>
+                            <div className="rf__time">
+                                <Field label="Start" htmlFor="rf-start"><TimePicker id="rf-start" value={ start } onValueChange={ changeStart } format={ 24 } minutesStep={ 15 } size="30" /></Field>
+                                <Field label="End" htmlFor="rf-end"><TimePicker id="rf-end" value={ end } onValueChange={ (t) => onTimeChange(start, t) } format={ 24 } minutesStep={ 15 } size="30" /></Field>
+                            </div>
+                            <Field label="Duration (minutes)" htmlFor="rf-duration">
+                                <NumericInput id="rf-duration" value={ duration } onValueChange={ setDuration } min={ 15 } max={ 600 } step={ 15 } size="30" placeholder="e.g. 60" />
+                            </Field>
+                            <Field label="Minimum capacity" htmlFor="rf-cap" hint={ attendees > 1 ? `At least ${attendees} seats are needed for the invited people.` : undefined }>
+                                <NumericInput id="rf-cap" value={ minCapacity } onValueChange={ setMinCapacity } min={ 1 } max={ 200 } size="30" placeholder="Any" />
+                            </Field>
+                            <Field label="Equipment" htmlFor="rf-equip">
+                                <PickerInput<{ id: string; name: string }, string>
+                                    dataSource={ equipmentDs } value={ equipment } onValueChange={ (e) => setEquipment(e ?? []) } selectionMode="multi" valueType="id"
+                                    getName={ (e) => e.name } entityName="equipment" placeholder="Any equipment" size="30" rawProps={ { input: { id: 'rf-equip' } } }
+                                />
+                            </Field>
+                        </div>
+                    </Panel>
+                </div>
+
+                <div className="rf__results" aria-live="polite">
+                    {!building ? (
+                        <Panel background="surface-main" shadow cx="rf__empty"><Text size="36" fontSize="16" lineHeight="24" color="secondary">Select an office to see its rooms.</Text></Panel>
+                    ) : results.length === 0 ? (
+                        <Panel background="surface-main" shadow cx="rf__empty"><Text size="36" fontSize="16" lineHeight="24" color="secondary">No rooms match these filters. Try fewer filters or a smaller capacity.</Text></Panel>
+                    ) : results.map(({ room, conflict }) => (
+                        <Panel key={ room.id } background="surface-main" shadow cx={ `rf__card${selectedRoomId === room.id ? ' rf__card--selected' : ''}${conflict ? ' rf__card--unavailable' : ''}` }>
+                            <div className="rf__card-body">
+                                <div className="rf__thumb" aria-hidden="true"><LocationIcon /></div>
+                                <div className="rf__info">
+                                    <Text size="30" fontSize="16" lineHeight="24" fontWeight="600">{room.name}{selectedRoomId === room.id && <> <Badge caption="Selected" size="18" color="info" fill="outline" /></>}</Text>
+                                    <Text size="24" fontSize="12" lineHeight="18" color="secondary">{room.building}{room.floor !== null ? `, floor ${room.floor}` : ''} · seats {room.capacity}</Text>
+                                    <Text size="24" fontSize="12" lineHeight="18" color="secondary">{room.equipment.join(', ') || 'No equipment listed'}</Text>
+                                    <Text size="24" fontSize="12" lineHeight="18">
+                                        <span className={ `rf__dot${conflict ? ' rf__dot--busy' : ''}` } aria-hidden="true" />
+                                        {!slotSet ? 'Choose a date and time to check availability' : conflict ? `Booked ${conflict.start}-${conflict.end} on ${formatDate(date!)}` : `Free ${pickerToTime(start)}-${pickerToTime(end)} on ${formatDate(date!)}`}
                                     </Text>
-                                )}
+                                </div>
+                                <div className="rf__actions">
+                                    <Button caption="Book" color="primary" size="30" isDisabled={ !!conflict } onClick={ () => onBook(room.id) } rawProps={ { 'aria-label': `Book ${room.name}` } } />
+                                    <Button caption="View timeline" fill="ghost" size="24" onClick={ () => document.getElementById('rf-scheduler')?.scrollIntoView({ behavior: 'smooth' }) } />
+                                </div>
+                            </div>
+                        </Panel>
+                    ))}
+                </div>
+            </div>
+
+            {bookings.error && <ErrorAlertLine actions={ [{ name: 'RETRY', action: bookings.reload }] }>Bookings could not be loaded, so availability may be out of date.</ErrorAlertLine>}
+
+            {gridRooms.length > 0 && (
+                <section id="rf-scheduler" aria-label="Availability scheduler">
+                    <Panel background="surface-main" shadow>
+                        <div className="rf__sched-head">
+                            <Text size="30" fontSize="16" lineHeight="24" fontWeight="600" rawProps={ { role: 'heading', 'aria-level': 2 } }>Scheduler</Text>
+                            <div className="rf__sched-opts">
+                                <Switch label="Work hours only" value={ workHoursOnly } onValueChange={ setWorkHoursOnly } size="18" />
+                                <Text size="24" fontSize="12" lineHeight="18" color="secondary">Times in {timezone}</Text>
                             </div>
                         </div>
-
-                        {/* Timeline Grid */}
-                        <div
-                            style={{ overflowX: 'auto', overflowY: 'hidden' }}
-                            onMouseUp={handleMouseUp}
-                            onMouseLeave={handleMouseUp}
-                        >
-                            <div style={{ display: 'flex', minWidth: 'fit-content' }}>
-                                {/* Left column - People/Rooms labels */}
-                                <div style={{ width: '200px', flexShrink: 0, borderRight: '1px solid var(--uui-divider-light)' }}>
-                                    {/* Header */}
-                                    <div style={{ height: '52px', borderBottom: '1px solid var(--uui-divider-light)' }} />
-
-                                    {/* Room rows */}
-                                    {filteredRooms.map((room) => (
-                                        <div
-                                            key={room.id}
-                                            style={{
-                                                height: '50px',
-                                                padding: '8px 12px',
-                                                borderBottom: '1px solid var(--uui-divider-light)',
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                gap: '8px',
-                                                background: room.id === selectedRoomId ? 'var(--uui-info-10)' : 'var(--uui-surface-main)',
-                                            }}
-                                        >
-                                            <div
-                                                style={{
-                                                    width: '28px',
-                                                    height: '28px',
-                                                    background: 'var(--uui-neutral-20)',
-                                                    borderRadius: '4px',
-                                                }}
-                                            />
-                                            <div>
-                                                <Text size="24" fontSize="13" lineHeight="18" fontWeight="600">
-                                                    {room.name}
-                                                </Text>
-                                                <Text size="24" fontSize="11" lineHeight="14" color="secondary">
-                                                    {room.building}, Floor {room.floor}
-                                                </Text>
-                                            </div>
+                        <Text size="24" fontSize="12" lineHeight="18" color="secondary" cx="rf__help" rawProps={ { id: 'rf-sched-help', style: { padding: '0 24px 12px' } } }>
+                            Drag across free hours in a room's row to choose a time slot with the mouse. To pick a slot with the keyboard, use the date and time fields on the left.
+                        </Text>
+                        <div className="rf__grid-scroll" onMouseUp={ commit } onMouseLeave={ commit } aria-describedby="rf-sched-help">
+                            <div className="rf__grid">
+                                <div className="rf__labels">
+                                    <div className="rf__corner" />
+                                    {gridRooms.map((room) => (
+                                        <div key={ room.id } className={ `rf__label${room.id === selectedRoomId ? ' rf__label--selected' : ''}` }>
+                                            <Text size="24" fontSize="13" lineHeight="18" fontWeight="600">{room.name}</Text>
+                                            <Text size="24" fontSize="11" lineHeight="14" color="secondary">{room.building}{room.floor !== null ? `, floor ${room.floor}` : ''}</Text>
                                         </div>
                                     ))}
-
-                                    {/* Legend */}
-                                    <div style={{
-                                        marginTop: '16px',
-                                        padding: '0 12px',
-                                        display: 'flex',
-                                        gap: '16px',
-                                    }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                            <div style={{ width: '20px', height: '12px', background: '#FFA500' }} />
-                                            <Text size="24" fontSize="11" lineHeight="14">busy</Text>
-                                        </div>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                            <div style={{ width: '20px', height: '12px', background: 'var(--uui-neutral-20)' }} />
-                                            <Text size="24" fontSize="11" lineHeight="14">unavailable</Text>
-                                        </div>
+                                    <div className="rf__legend">
+                                        <span className="rf__legend-item"><span className="rf__swatch rf__swatch--busy" /><Text size="24" fontSize="11" lineHeight="14">booked</Text></span>
+                                        <span className="rf__legend-item"><span className="rf__swatch rf__swatch--selected" /><Text size="24" fontSize="11" lineHeight="14">your slot</Text></span>
                                     </div>
                                 </div>
-
-                                {/* Right side - Timeline columns for each day */}
                                 {days.map((day) => (
-                                    <div key={day.date} style={{ flex: 1, minWidth: '300px' }}>
-                                        {/* Day header with time labels */}
-                                        <div style={{
-                                            height: '52px',
-                                            borderBottom: '1px solid var(--uui-divider-light)',
-                                            borderRight: '1px solid var(--uui-divider-light)',
-                                            background: 'var(--uui-surface-main)',
-                                            display: 'flex',
-                                            flexDirection: 'column',
-                                            paddingBottom: '4px',
-                                        }}>
-                                            <div style={{ padding: '4px 12px 2px 12px' }}>
-                                                <Text size="24" fontSize="14" lineHeight="18" fontWeight="600">
-                                                    {day.label}
-                                                </Text>
-                                            </div>
-                                            <div style={{
-                                                display: 'flex',
-                                                fontSize: '10px',
-                                                color: 'var(--uui-text-tertiary)',
-                                                paddingTop: '2px',
-                                            }}>
-                                                {hours.map((hour) => (
-                                                    <div key={hour} style={{
-                                                        flex: 1,
-                                                        textAlign: 'center',
-                                                        display: 'flex',
-                                                        alignItems: 'center',
-                                                        justifyContent: 'center',
-                                                    }}>
-                                                        {hour}
-                                                    </div>
-                                                ))}
-                                            </div>
+                                    <div key={ day.date } className="rf__day">
+                                        <div className="rf__day-head">
+                                            <div className="rf__day-title"><Text size="24" fontSize="14" lineHeight="18" fontWeight="600">{day.label}</Text></div>
+                                            <div className="rf__hours">{hours.map((h) => <span key={ h }>{h}</span>)}</div>
                                         </div>
-
-                                        {/* Time slots for all filtered rooms */}
-                                        {filteredRooms.map((room) => (
-                                            <div
-                                                key={room.id}
-                                                style={{
-                                                    height: '50px',
-                                                    borderBottom: '1px solid var(--uui-divider-light)',
-                                                    borderRight: '1px solid var(--uui-divider-light)',
-                                                    display: 'flex',
-                                                    position: 'relative',
-                                                }}
-                                            >
-                                                {hours.map((hour) => {
-                                                    const isBusy = isRoomBusy(room.id, day.date, hour);
-                                                    const isSelected = room.id === selectedRoomId && isHourInSelection(day.date, hour);
+                                        {gridRooms.map((room) => (
+                                            <div key={ room.id } className="rf__row">
+                                                {hours.map((h) => {
+                                                    const busy = isBusy(room.id, day.date, h);
+                                                    const selected = inSelection(room.id, day.date, h);
                                                     return (
                                                         <div
-                                                            key={hour}
-                                                            style={{
-                                                                flex: 1,
-                                                                borderRight: '1px solid var(--uui-divider-light)',
-                                                                background: isSelected
-                                                                    ? '#00BCD4'
-                                                                    : isBusy
-                                                                    ? '#FFA500'
-                                                                    : 'transparent',
-                                                                cursor: isBusy ? 'not-allowed' : 'pointer',
-                                                                userSelect: 'none',
-                                                            }}
-                                                            onMouseDown={() => !isBusy && handleMouseDown(day.date, hour)}
-                                                            onMouseEnter={() => !isBusy && handleMouseEnter(day.date, hour)}
+                                                            key={ h }
+                                                            className={ `rf__cell${busy ? ' rf__cell--busy' : ''}${selected ? ' rf__cell--selected' : ''}` }
+                                                            title={ `${room.name}, ${day.label}, ${pad(h)}:00${busy ? ' (booked)' : ''}` }
+                                                            onMouseDown={ () => begin(room, day.date, h) }
+                                                            onMouseEnter={ () => extend(room, day.date, h) }
                                                         />
                                                     );
                                                 })}
@@ -693,12 +257,10 @@ export function RoomFinder({
                                 ))}
                             </div>
                         </div>
-                    </div>
-                </Panel>
-                </div>
+                        {drag && <span className="sr-only" aria-live="polite">Selecting {hhmm(Math.min(drag.from, drag.to) * 60)} to {hhmm((Math.max(drag.from, drag.to) + 1) * 60)}</span>}
+                    </Panel>
+                </section>
             )}
         </div>
-
     );
-
 }

@@ -1,0 +1,68 @@
+/* Styles shared by the meetings pages. Colours come from the UUI theme variables. */
+
+.meeting-row .rows__main { gap: 0; }
+.meeting-row .rows__actions { flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 800px) { .meeting-row { flex-wrap: wrap; } }
+
+.link-external { color: var(--uui-link); text-decoration: underline; word-break: break-all; }
+.link-external:hover { color: var(--uui-link-hover); }
+
+.detail-block { display: flex; flex-direction: column; gap: 3px; }
+.detail-list { display: flex; flex-direction: column; }
+.detail-list__item { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-top: 1px solid var(--uui-divider-light); }
+.detail-list__item > :first-child { flex: 1; min-width: 0; }
+.detail-list__meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+
+.activity { display: flex; flex-direction: column; }
+.activity__item { display: flex; flex-direction: column; gap: 0; padding: 12px 18px; border-top: 1px solid var(--uui-divider-light); }
+
+.rsvp { display: flex; gap: 12px; flex-wrap: wrap; }
+
+.form-section-title { margin: 0; }
+.form-hint-row { display: flex; flex-direction: column; gap: 6px; }
+.conflict-list { margin: 6px 0 0; padding-left: 18px; list-style: disc; }
+.view-switch { display: flex; gap: 12px; margin-bottom: 24px; }
+
+/* Room finder */
+.rf { display: flex; flex-direction: column; gap: 24px; }
+.rf__top { display: flex; gap: 24px; align-items: flex-start; }
+.rf__filters { width: 300px; flex-shrink: 0; }
+.rf__filters-body { padding: 24px; display: flex; flex-direction: column; gap: 16px; }
+.rf__results { flex: 1; min-width: 0; max-height: 640px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.rf__time { display: flex; gap: 8px; }
+.rf__card { border: 2px solid transparent; }
+.rf__card--selected { border-color: var(--uui-primary-50); }
+.rf__card--unavailable { opacity: 0.75; }
+.rf__card-body { padding: 16px; display: flex; gap: 16px; align-items: flex-start; }
+.rf__thumb { width: 96px; height: 72px; flex-shrink: 0; background: var(--uui-surface-higher); display: flex; align-items: center; justify-content: center; color: var(--uui-icon); }
+.rf__thumb svg { width: 30px; height: 30px; fill: currentColor; }
+.rf__info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.rf__dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--uui-success-50); }
+.rf__dot--busy { background: var(--uui-warning-50); }
+.rf__actions { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+.rf__empty { padding: 48px; text-align: center; }
+.rf__sched-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px 24px; }
+.rf__sched-opts { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.rf__grid-scroll { overflow-x: auto; padding: 0 24px 24px; }
+.rf__grid { display: flex; min-width: fit-content; user-select: none; }
+.rf__labels { width: 200px; flex-shrink: 0; border-right: 1px solid var(--uui-divider-light); }
+.rf__label, .rf__corner { height: 50px; padding: 8px 12px; border-bottom: 1px solid var(--uui-divider-light); display: flex; flex-direction: column; justify-content: center; }
+.rf__corner { height: 52px; }
+.rf__label--selected { background: var(--uui-primary-5); }
+.rf__day { flex: 1; min-width: 300px; }
+.rf__day-head { height: 52px; border-bottom: 1px solid var(--uui-divider-light); border-right: 1px solid var(--uui-divider-light); padding: 4px 0 4px; display: flex; flex-direction: column; }
+.rf__day-title { padding: 0 12px 2px; }
+.rf__hours { display: flex; font-size: 10px; color: var(--uui-text-tertiary); }
+.rf__hours span { flex: 1; text-align: center; }
+.rf__row { height: 50px; display: flex; border-bottom: 1px solid var(--uui-divider-light); border-right: 1px solid var(--uui-divider-light); }
+.rf__cell { flex: 1; border-right: 1px solid var(--uui-divider-light); cursor: pointer; }
+.rf__cell:hover { background: var(--uui-primary-5); }
+.rf__cell--busy { cursor: not-allowed; background: repeating-linear-gradient(135deg, var(--uui-warning-20), var(--uui-warning-20) 4px, var(--uui-warning-10) 4px, var(--uui-warning-10) 8px); }
+.rf__cell--busy:hover { background: repeating-linear-gradient(135deg, var(--uui-warning-20), var(--uui-warning-20) 4px, var(--uui-warning-10) 4px, var(--uui-warning-10) 8px); }
+.rf__cell--selected, .rf__cell--selected:hover { background: var(--uui-primary-50); }
+.rf__legend { display: flex; gap: 16px; padding: 16px 12px 0; }
+.rf__legend-item { display: flex; align-items: center; gap: 6px; }
+.rf__swatch { width: 20px; height: 12px; border: 1px solid var(--uui-divider); }
+.rf__swatch--busy { background: repeating-linear-gradient(135deg, var(--uui-warning-20), var(--uui-warning-20) 4px, var(--uui-warning-10) 4px, var(--uui-warning-10) 8px); }
+.rf__swatch--selected { background: var(--uui-primary-50); }
+@media (max-width: 1000px) { .rf__top { flex-direction: column; } .rf__filters { width: 100%; } .rf__results { max-height: none; width: 100%; } }
