@@ -20,7 +20,7 @@ import './meetings/meetings.css';
 function Metric({ label, value, hint, hintTone }: { label: string; value: number; hint: string; hintTone?: 'info' | 'secondary' }) {
     return (
         <Panel background="surface-main" shadow cx="card">
-            <div className="card__body">
+            <div className="card__body metric-tile">
                 <Text size="none" fontSize="14" lineHeight="18" color="secondary">{label}</Text>
                 <Text size="none" fontSize="30" lineHeight="36" fontWeight="600">{value}</Text>
                 <Text size="none" fontSize="12" lineHeight="18" color={ hintTone ?? 'secondary' }>{hint}</Text>
@@ -105,7 +105,7 @@ function DashboardContent({ data, user, now }: { data: MeetingsData; user: Perso
 
     return (
         <>
-            <div className="grid grid--3">
+            <div className="grid grid--3 grid--metrics">
                 <Metric label="Today's meetings" value={ view.todays.length } hint={ inProgress > 0 ? `${inProgress} in progress` : view.todays.length > 0 ? 'None started yet' : 'Nothing today' } hintTone={ inProgress > 0 ? 'info' : 'secondary' } />
                 <Metric label={ admin ? 'Upcoming meetings' : 'Organized by me' } value={ admin ? view.upcomingCount : view.organized.length } hint={ admin ? 'Across the company' : 'Upcoming' } />
                 <Metric label="Attendance reviews" value={ view.toReview.length } hint={ view.toReview.length > 0 ? 'Action needed' : 'All complete' } hintTone={ view.toReview.length > 0 ? 'info' : 'secondary' } />

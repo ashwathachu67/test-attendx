@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { CurrentUserProvider } from './state/CurrentUser';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { SectionSpinner } from './ui/States';
+import { ConnectionBanner } from './ui/ConnectionBanner';
 
 // Each screen is its own chunk so the first paint only loads what the route needs.
 const SignIn = lazy(() => import('./pages/auth/SignIn').then((m) => ({ default: m.SignIn })));
@@ -31,6 +32,7 @@ export function App() {
     return (
         <ErrorBoundary>
             <ScrollToTop />
+            <ConnectionBanner />
             <Suspense fallback={ <SectionSpinner label="Loading..." /> }>
             <Routes>
                 {/* Authentication screens are not wired up yet; the app runs as the user chosen in the account menu. */}

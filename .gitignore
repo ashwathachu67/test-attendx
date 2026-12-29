@@ -1,2 +1,4 @@
 node_modules
 dist
+# The data server's database (people, meetings, QR secrets, password hashes): never commit it.
+/data/

@@ -7,6 +7,7 @@ import { avatarUrl } from './avatar';
 import { DevTools } from './DevTools';
 import { Reminders } from './Reminders';
 import { useCurrentUser } from '../state/CurrentUser';
+import { PHONE_QUERY, useMediaQuery } from '../state/useMediaQuery';
 import { CalendarIcon, LockIcon, PersonIcon, SettingsIcon } from '../icons';
 
 interface NavLink { id: string; caption: string; path: string }
@@ -23,6 +24,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const { pathname } = useLocation();
     const { user, signOut } = useCurrentUser();
     const [devOpen, setDevOpen] = useState(false);
+    // On a phone there is no room for the links next to the brand and the account menu, so they all live in the burger.
+    // (Left to the adaptive menu, the account menu was the first thing to be squeezed out, which left no way to sign out.)
+    const phone = useMediaQuery(PHONE_QUERY);
 
     const isActive = (l: NavLink) => pathname === l.path || pathname.startsWith(`${l.path}/`);
 
@@ -30,12 +34,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {
             id: 'burger',
             priority: 100,
-            collapsedContainer: true,
+            // On a phone the burger is always there and lists every link; elsewhere it only appears for the links that did not fit.
+            collapsedContainer: !phone,
             render: (item, hidden = []) => (
                 <Burger key={ item.id } renderBurgerContent={ (p) => (
                     <>
-                        {hidden.filter((h) => h.caption).map((h) => (
-                            <BurgerButton key={ h.id } caption={ h.caption } onClick={ () => { navigate(links.find((l) => l.id === h.id)!.path); p.onClose?.(); } } />
+                        {(phone ? links.map((l) => ({ id: l.id, caption: l.caption })) : hidden.filter((h) => h.caption)).map((h) => (
+                            <BurgerButton key={ h.id } caption={ h.caption } isActive={ isActive(links.find((l) => l.id === h.id)!) } onClick={ () => { navigate(links.find((l) => l.id === h.id)!.path); p.onClose?.(); } } />
                         ))}
                     </>
                 ) } />
@@ -51,7 +56,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </button>
             ),
         },
-        ...links.map((l, i): AdaptiveItemProps<{ caption?: string }> => ({
+        ...(phone ? [] : links).map((l, i): AdaptiveItemProps<{ caption?: string }> => ({
             id: l.id,
             priority: 10 - i,
             caption: l.caption,
@@ -60,7 +65,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         { id: 'spacer', priority: 100, render: (p) => <FlexSpacer key={ p.id } /> },
         {
             id: 'avatar',
-            priority: 2,
+            priority: 100, // never squeezed out: it holds Sign out
             render: (p) => (
                 <Dropdown
                     key={ p.id }

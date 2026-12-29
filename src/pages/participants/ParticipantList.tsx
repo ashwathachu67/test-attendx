@@ -16,6 +16,7 @@ import { todayStr } from '../../domain/time';
 import type { Person, PersonStatus } from '../../domain/types';
 import { useCurrentUser } from '../../state/CurrentUser';
 import { useLiveQuery } from '../../state/useLiveQuery';
+import { COMPACT_LIST_QUERY, useMediaQuery } from '../../state/useMediaQuery';
 import { useNotify } from '../../state/useNotify';
 import { DeleteIcon, DownloadIcon, FilterIcon, GroupIcon, MailIcon, MoreIcon, SearchIcon, SendIcon } from '../../icons';
 import { InviteDialog } from './InviteDialog';
@@ -37,6 +38,7 @@ export function ParticipantList() {
     const { user } = useCurrentUser();
     const notify = useNotify();
     const admin = canManagePeople(user);
+    const compact = useMediaQuery(COMPACT_LIST_QUERY);
     const query = useLiveQuery(() => api.listPeople(), [user.id]);
     const people = query.data ?? EMPTY;
 
@@ -108,6 +110,22 @@ export function ParticipantList() {
 
     const exportCsv = () => downloadCsv(`people-${todayStr()}.csv`, ['Name', 'Email', 'Department', 'Job title', 'Role', 'Status'], filtered.map((p) => [p.name, p.email, p.department, p.title, p.role, p.status]));
 
+    /** The "..." menu of one person (admins only). Used by the table and by the cards on a phone. */
+    const rowActions = (p: Person) => (
+        <Dropdown
+            placement="bottom-end"
+            renderTarget={ (t) => <IconButton icon={ MoreIcon } color="secondary" rawProps={ { 'aria-label': `Actions for ${p.name}` } } { ...t } /> }
+            renderBody={ (b) => (
+                <DropdownMenuBody { ...b }>
+                    <DropdownMenuButton caption="Change role" onClick={ () => setDialog({ type: 'role', ids: [p.id] }) } />
+                    <DropdownMenuButton caption="Resend invitation" icon={ SendIcon } isDisabled={ p.status !== 'Invited' } onClick={ () => resend([p.id]) } />
+                    <DropdownMenuSplitter />
+                    <DropdownMenuButton caption="Remove" icon={ DeleteIcon } isDisabled={ p.id === user.id } onClick={ () => setDialog({ type: 'remove', ids: [p.id] }) } />
+                </DropdownMenuBody>
+            ) }
+        />
+    );
+
     const columns: DataColumnProps<Person>[] = useMemo(() => {
         const cols: DataColumnProps<Person>[] = [
             { key: 'name', alignSelf: 'center', caption: 'Name', grow: 1, width: 280, isSortable: true, fix: 'left', render: (p) => <PersonCell person={ p } note={ p.id === user.id ? 'You' : undefined } /> },
@@ -116,25 +134,7 @@ export function ParticipantList() {
             { key: 'role', alignSelf: 'center', caption: 'Role', width: 110, render: (p) => <Badge caption={ p.role } size="24" color={ p.role === 'Admin' ? 'warning' : 'info' } fill="outline" /> },
             { key: 'status', alignSelf: 'center', caption: 'Status', width: 130, isSortable: true, render: (p) => <StatusIndicator caption={ p.status } color={ statusTone[p.status as PersonStatus] } size="24" fill="outline" /> },
         ];
-        if (admin) {
-            cols.push({
-                key: 'actions', width: 54, fix: 'right', alignSelf: 'center', allowResizing: false,
-                render: (p) => (
-                    <Dropdown
-                        placement="bottom-end"
-                        renderTarget={ (t) => <IconButton icon={ MoreIcon } color="secondary" rawProps={ { 'aria-label': `Actions for ${p.name}` } } { ...t } /> }
-                        renderBody={ (b) => (
-                            <DropdownMenuBody { ...b }>
-                                <DropdownMenuButton caption="Change role" onClick={ () => setDialog({ type: 'role', ids: [p.id] }) } />
-                                <DropdownMenuButton caption="Resend invitation" icon={ SendIcon } isDisabled={ p.status !== 'Invited' } onClick={ () => resend([p.id]) } />
-                                <DropdownMenuSplitter />
-                                <DropdownMenuButton caption="Remove" icon={ DeleteIcon } isDisabled={ p.id === user.id } onClick={ () => setDialog({ type: 'remove', ids: [p.id] }) } />
-                            </DropdownMenuBody>
-                        ) }
-                    />
-                ),
-            });
-        }
+        if (admin) cols.push({ key: 'actions', width: 54, fix: 'right', alignSelf: 'center', allowResizing: false, render: rowActions });
         return cols;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [admin, user.id]);
@@ -212,9 +212,27 @@ export function ParticipantList() {
                         return (
                             <>
                                 <span className="sr-only" role="status" aria-live="polite">{filtered.length} {filtered.length === 1 ? 'person' : 'people'} shown</span>
-                                <div className="table-wrap" style={ { height: pageItems.length * 48 + 60 } }>
-                                    <DataTable { ...view.getListProps() } getRows={ view.getVisibleRows } value={ tableState } onValueChange={ setTableState } columns={ columns } headerTextCase="upper" size="48" border={ false } showColumnsConfig={ false } />
-                                </div>
+                                {compact ? (
+                                    <ul className="pcards" aria-label="People">
+                                        {pageItems.map((p) => (
+                                            <li key={ p.id } className="pcard">
+                                                <div className="pcard__main">
+                                                    <PersonCell person={ p } note={ p.id === user.id ? 'You' : undefined } />
+                                                    <Text size="none" fontSize="12" lineHeight="18" color="secondary">{p.title} · {p.department}</Text>
+                                                    <div className="pcard__tags">
+                                                        <Badge caption={ p.role } size="24" color={ p.role === 'Admin' ? 'warning' : 'info' } fill="outline" />
+                                                        <StatusIndicator caption={ p.status } color={ statusTone[p.status as PersonStatus] } size="24" fill="outline" />
+                                                    </div>
+                                                </div>
+                                                {admin && <div className="pcard__menu">{rowActions(p)}</div>}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                ) : (
+                                    <div className="table-wrap" style={ { height: pageItems.length * 48 + 60 } }>
+                                        <DataTable { ...view.getListProps() } getRows={ view.getVisibleRows } value={ tableState } onValueChange={ setTableState } columns={ columns } headerTextCase="upper" size="48" border={ false } showColumnsConfig={ false } />
+                                    </div>
+                                )}
                                 <div className="table-foot">
                                     <Text size="none" fontSize="14" lineHeight="18" color="secondary">Showing {from}-{to} of {filtered.length}</Text>
                                     {totalPages > 1 && <Paginator value={ safePage } onValueChange={ setPage } totalPages={ totalPages } size="30" />}

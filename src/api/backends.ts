@@ -1,6 +1,8 @@
 // Where the database actually lives. db.ts talks to a Backend and does not care which one it got.
-//   server  - the in-memory data server (server/memoryDb.ts): shared by every browser, cleared when the server stops.
-//   browser - this browser's localStorage: the fallback when no data server answers (static hosting, offline).
+//   server  - the data server (server/dataServer.ts, backed by a SQLite file): shared by every browser and device, and kept
+//             across restarts of the server.
+//   browser - this browser's localStorage: only for a host that has no data server at all (a plain static host). It is
+//             private to one browser, so db.ts never uses it just because the server was slow or unreachable.
 import type { DbState } from '../domain/types';
 import { ApiError } from './errors';
 
@@ -13,8 +15,11 @@ export interface Backend {
     load(): Promise<Snapshot>;
     /** Writes only if `baseRev` is still the current revision (otherwise returns the latest snapshot). `force` overwrites. */
     save(baseRev: number, state: DbState, force?: boolean): Promise<SaveResult>;
-    /** Calls `onChange` when someone else (another tab, browser or device) changed the data. Returns a stop function. */
-    watch(onChange: () => void): () => void;
+    /**
+     * Calls `onChange` when someone else (another tab, browser or device) changed the data, and `onStatus` whenever the
+     * connection to the store goes down (false) or comes back (true). Returns a stop function.
+     */
+    watch(onChange: () => void, onStatus?: (reachable: boolean) => void): () => void;
 }
 
 export interface BrowserBackend extends Backend {
@@ -25,10 +30,17 @@ export interface BrowserBackend extends Backend {
 // ---- data server -----------------------------------------------------------------------------------------------
 
 const ENDPOINT = '/api/db';
-const REQUEST_TIMEOUT_MS = 2000;
+// A phone on a slow Wi-Fi or a tunnel needs far longer than a laptop on localhost to fetch the whole snapshot.
+const LOAD_TIMEOUT_MS = 10_000;
+const SAVE_TIMEOUT_MS = 10_000;
+const POLL_TIMEOUT_MS = 3_000;
 const POLL_MS = 1000;
 
-const unavailable = () => new ApiError('UNAVAILABLE', 'The data server is not responding. Check your connection and try again.');
+const unavailable = (why = 'The data server is not responding. Check your connection and try again.') => new ApiError('UNAVAILABLE', why);
+
+/** This host has no data server (it answered, but not with our JSON): the case where the browser's own storage is the right fallback. */
+const noDataServer = () => new ApiError('UNAVAILABLE', 'This host has no data server.', { noDataServer: true });
+export const isNoDataServer = (e: unknown): boolean => e instanceof ApiError && (e.details as { noDataServer?: boolean } | undefined)?.noDataServer === true;
 
 export function createServerBackend(): Backend {
     // Last revision this client knows about, so polling can tell "someone else wrote" from "that was me".
@@ -36,13 +48,19 @@ export function createServerBackend(): Backend {
     let channel: BroadcastChannel | null = null;
     const tabs = () => (channel ??= typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('attendx.db') : null);
 
-    async function request<T>(path: string, init?: RequestInit): Promise<{ status: number; body: T }> {
+    /**
+     * Throws UNAVAILABLE when the server cannot be reached or does not answer in time. A host that answers with something
+     * that is not JSON (a static host serving index.html for /api/db) comes back as `body: null` instead, so callers can
+     * tell "no data server here" from "the data server is down".
+     */
+    async function request<T>(path: string, timeoutMs: number, init?: RequestInit): Promise<{ status: number; body: T | null }> {
         const abort = new AbortController();
-        const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+        const timer = setTimeout(() => abort.abort(), timeoutMs);
         try {
             const res = await fetch(path, { ...init, signal: abort.signal, cache: 'no-store' });
-            // A host without the data server answers /api/db with 404 or an HTML page; parsing it as JSON fails, which means "no server".
-            return { status: res.status, body: (await res.json()) as T };
+            let body: T | null = null;
+            try { body = (await res.json()) as T; } catch { /* not JSON */ }
+            return { status: res.status, body };
         } catch {
             throw unavailable();
         } finally {
@@ -54,14 +72,18 @@ export function createServerBackend(): Backend {
         kind: 'server',
 
         async load() {
-            const { status, body } = await request<Snapshot>(ENDPOINT);
-            if (status !== 200 || typeof body?.rev !== 'number') throw unavailable();
-            known = body.rev;
-            return body;
+            const { status, body } = await request<Snapshot & { error?: string }>(ENDPOINT, LOAD_TIMEOUT_MS);
+            if (status === 200 && typeof body?.rev === 'number') {
+                known = body.rev;
+                return body;
+            }
+            // 404 / 405 / not JSON: nothing here answers the data protocol at all.
+            if (status === 404 || status === 405 || body === null) throw noDataServer();
+            throw unavailable(body.error ?? 'The data server returned an error. Try again in a moment.');
         },
 
         async save(baseRev, state, force = false) {
-            const { status, body } = await request<Snapshot & { rev: number }>(ENDPOINT, {
+            const { status, body } = await request<Snapshot & { rev: number; error?: string }>(ENDPOINT, SAVE_TIMEOUT_MS, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ baseRev, state, force }),
@@ -70,24 +92,31 @@ export function createServerBackend(): Backend {
                 known = body.rev;
                 return { ok: false, latest: body };
             }
-            if (status !== 200 || typeof body?.rev !== 'number') throw unavailable();
+            if (status !== 200 || typeof body?.rev !== 'number') throw unavailable(body?.error);
             known = body.rev;
             tabs()?.postMessage(body.rev);
             return { ok: true, rev: body.rev };
         },
 
-        watch(onChange) {
+        watch(onChange, onStatus) {
             let busy = false;
             const poll = async () => {
                 if (busy) return;
                 busy = true;
                 try {
-                    const { status, body } = await request<{ rev: number }>(`${ENDPOINT}/rev`);
-                    if (status === 200 && body.rev !== known) {
-                        known = body.rev;
-                        onChange();
+                    const { status, body } = await request<{ rev: number }>(`${ENDPOINT}/rev`, POLL_TIMEOUT_MS);
+                    if (status === 200 && typeof body?.rev === 'number') {
+                        onStatus?.(true);
+                        if (body.rev !== known) {
+                            known = body.rev;
+                            onChange();
+                        }
+                    } else {
+                        onStatus?.(false);
                     }
-                } catch { /* server unreachable right now: the next tick tries again */ } finally {
+                } catch {
+                    onStatus?.(false); // unreachable right now: the next tick tries again
+                } finally {
                     busy = false;
                 }
             };

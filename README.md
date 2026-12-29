@@ -2,7 +2,7 @@
 
 Meetings, rooms and QR-based attendance, built with React 18, TypeScript and the EPAM UUI (`@epam/uui` 6.5.5, Promo theme).
 
-The app keeps its data in an **in-memory database** hosted by the dev server (`npm run dev` / `npm run preview`), behind an API-shaped layer. Every open tab, browser and device shares and live-updates the same data, and you can inspect it at `/debug/db` ([Inspect the data](#inspect-the-data)). With no data server (for example the built `dist/` on a static host) it falls back to the browser's `localStorage`. You sign in with a username and password ([Signing in](#signing-in)).
+The app keeps its data in a **SQLite database file** (`data/attendx.db`) that the dev server (`npm run dev` / `npm run preview`) hosts, behind an API-shaped layer. The data survives restarts, and every open tab, browser and device shares and live-updates the same data, so a meeting you host on a laptop shows up for an invited person on a phone ([Use it from a phone](#use-it-from-a-phone)). You can inspect the data at `/debug/db` ([Inspect the data](#inspect-the-data)). With no data server at all (for example the built `dist/` on a plain static host) it falls back to the browser's `localStorage`, and says so in a banner. You sign in with a username and password ([Signing in](#signing-in)).
 
 ## Run it
 
@@ -15,6 +15,30 @@ npm test           # unit + API flow tests (vitest)
 
 The theme loads Source Sans Pro from EPAM's CDN; offline it falls back to a system font.
 
+Needs **Node 22.13 or newer** (the database uses Node's built-in `node:sqlite`, so there is nothing extra to install).
+
+## Where the data is stored
+
+| | |
+|---|---|
+| File | `data/attendx.db` in the project folder (gitignored: it holds password hashes and QR secrets). Change it with the `ATTENDX_DB` environment variable, e.g. `ATTENDX_DB=D:/attendx/attendx.db`; `ATTENDX_DB=:memory:` keeps nothing on disk |
+| What is in it | One snapshot of the whole app database with a revision number, plus the last 5 snapshots that were replaced on purpose (*Reset demo data*, or a newer data format) in `snapshot_backup`. Open it with any SQLite tool, or read it at `/debug/db` |
+| Concurrency | A write only succeeds if it was based on the latest revision; the database checks that, so two tabs, devices or even two server processes on the same file never overwrite each other. A conflicting change is re-applied on top of the newer data |
+| Startup | The terminal prints `Data: SQLite file ...` so you can see which file is in use |
+| Fresh start | Stop the server and delete the `data/` folder, or use *Developer tools → Reset demo data* (the old data is kept as a backup row) |
+
+The sample meetings are created around the date of the first run, so after a few days they are old; use *Reset demo data* to get fresh ones.
+
+## Use it from a phone
+
+A phone has to reach the computer that runs the app, and it has to be **https**: browsers only allow password sign-in (WebCrypto) and the camera on https or `localhost`, so `http://192.168.x.x:5173` shows a sign-in error on a phone.
+
+1. Put the phone and the computer on the same Wi-Fi.
+2. On the computer run `npm run dev:lan` (hot reload) or `npm run serve` (builds, then serves the production build on port 4173). Both listen on the network and use a self-signed certificate.
+3. Open the **Network** address the terminal prints (for example `https://10.0.0.5:5173`) on the phone, and accept the certificate warning ("Advanced → continue"). The first time, Windows may ask whether Node.js may accept connections on private networks: allow it.
+4. Sign in as a different person than on the computer. Both see the same meetings, live.
+
+If a screen shows a yellow *"This device is not connected to a data server"* banner, that device is working on its own private copy of the data (the page was opened from a host that has no data server, such as a static host or an old tab); open the address of the machine running `npm run dev:lan` instead. A red *"Can't reach the data server"* banner means the connection dropped; the screen keeps the last data and reconnects by itself.
 ## Inspect the data
 
 While `npm run dev` (or `npm run preview`) is running, the whole database is readable in the browser:
@@ -25,7 +49,7 @@ While `npm run dev` (or `npm run preview`) is running, the whole database is rea
 | `/debug/db/meetings` | One table: `people`, `rooms`, `meetings`, `qrSessions`, `scans`, `records`, `history` |
 | `/api/db` | The raw snapshot the app loads (`{ rev, state }`); `rev` goes up on every write |
 
-Account menu → *Developer tools* also says where the data currently lives and links to `/debug/db`. The data is held in the memory of the Vite process: it is shared by every browser that opens the app and is **cleared when you stop the server** (the next page load recreates the demo data, and any open tab recovers on its next change). *Reset demo data* in the developer tools does the same without restarting. The `/debug` and `/api/db` routes expose everything, including QR secrets and check-in codes, so keep the server on localhost (Vite's default) and do not use `--host` with real data. `/debug/db` hides password hashes; `/api/db` cannot, because the app itself reads them from there.
+Account menu → *Developer tools* also says where the data currently lives and links to `/debug/db`. The data lives in the SQLite file described above, so it is shared by every browser and device that opens the app and **is kept when you stop the server**. *Reset demo data* in the developer tools replaces it with fresh sample data (the previous data is kept as a backup row). The `/debug` and `/api/db` routes expose everything, including QR secrets and check-in codes, to anyone who can reach the server, so only use `npm run dev:lan` / `npm run serve` on a network you trust. `/debug/db` hides password hashes; `/api/db` cannot, because the app itself reads them from there.
 
 ## Signing in
 
@@ -91,8 +115,9 @@ src/
   api/      client.ts is the application API (async, permission-checked, validated).
             db.ts is the store: synchronous reads from a local copy, writes saved with a revision check (a
             conflicting write is re-applied on top of the newer data). backends.ts is where the data lives:
-            the in-memory data server, or localStorage as a fallback. seed.ts builds demo data
-  server/   memoryDb.ts is the in-memory data server, mounted into the Vite dev and preview servers
+            the data server, or localStorage when the host has no data server. seed.ts builds demo data
+  server/   dataServer.ts is the data server (GET/PUT /api/db, /debug/db), mounted into the Vite dev and preview servers;
+            sqliteStore.ts keeps its snapshot in a SQLite file (a memory store is used in tests)
   state/    useLiveQuery (read + auto-refresh), current user, notifications, clock
   ui/       Shared components (shell, dialogs, form kit, states, QR image, meeting actions)
   pages/    One folder per area
@@ -106,9 +131,9 @@ Pages never touch storage: they call `api.*`. To move to a real backend, re-impl
 
 ## Known limits
 
-- **Sign-in only controls what the UI shows, it does not protect the data.** The data server stores everything unprotected and in memory (gone when it stops), and the application rules, including the password check, run in the browser, so anyone who can reach the server or open developer tools can read or change anything, password hashes included. The API hides secrets (static QR code, live dynamic codes, check-in codes) from non-hosts, but that only becomes real protection with real rules on a real server.
+- **Sign-in only controls what the UI shows, it does not protect the data.** The data server stores everything unprotected in a plain SQLite file, and the application rules, including the password check, run in the browser, so anyone who can reach the server or open developer tools can read or change anything, password hashes included. The API hides secrets (static QR code, live dynamic codes, check-in codes) from non-hosts, but that only becomes real protection with real rules on a real server.
 - A 6-digit check-in code has a one in a million chance of being guessed per try. Nothing here limits the number of tries; a real backend must rate-limit them (and should lock accounts after repeated failed sign-ins, which this demo does not).
-- People who are only *Invited* have no password and no way to set one yet, so they cannot sign in. In the `localStorage` fallback the data is per browser profile. There is no email delivery; invitations only add the person to the directory and reminders are in-app.
+- People who are only *Invited* have no password and no way to set one yet, so they cannot sign in. In the `localStorage` fallback (a host with no data server) the data is per browser profile and not shared with other devices. There is no email delivery; invitations only add the person to the directory and reminders are in-app.
 - Other tabs and devices see changes within about a second.
 - Camera scanning needs HTTPS or `localhost`. To scan with a phone against a dev server, serve it over HTTPS.
 - The rotating QR depends on the presenter tab staying open; browsers throttle background tabs, so keep it visible (the page rotates immediately when it becomes visible again).

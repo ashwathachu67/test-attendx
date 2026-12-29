@@ -1,14 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMemoryDb } from '../../server/memoryDb';
-import type { Req, Res } from '../../server/memoryDb';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createDataServer } from '../../server/dataServer';
+import type { Req, Res, SnapshotStore } from '../../server/dataServer';
+import { sqliteStore } from '../../server/sqliteStore';
 import { createServerBackend } from './backends';
 import { DEMO_PASSWORD } from './demoCredentials';
 import { addDays, todayStr } from '../domain/time';
 import type { DbState } from '../domain/types';
 
 // Runs the real data-server handler behind a fake `fetch`, so the client code talks to it exactly as it does in the browser.
-function startServer() {
-    const handler = createMemoryDb();
+function startServer(store?: SnapshotStore) {
+    const handler = createDataServer(store);
     const fetchShim = (input: string, init: RequestInit = {}): Promise<Response> =>
         new Promise((resolve) => {
             const body = typeof init.body === 'string' ? init.body : undefined;
@@ -70,10 +74,11 @@ describe('data server protocol', () => {
         expect(await initDb()).toBe('server');
 
         const overview = await json(server, '/debug/db');
-        expect(overview.counts.people).toBe(13);
-        expect(overview.counts.rooms).toBe(8);
+        expect(overview.counts.people).toBe(10);
+        expect(overview.counts.rooms).toBe(16);
+        expect(overview.storage).toMatch(/memory/);
         expect(overview.state.meetings.some((m: { id: number }) => m.id === 101)).toBe(true);
-        expect((await json(server, '/debug/db/rooms')).length).toBe(8);
+        expect((await json(server, '/debug/db/rooms')).length).toBe(16);
 
         const unknown = await server('/debug/db/nope');
         expect(unknown.status).toBe(404);
@@ -93,7 +98,7 @@ describe('database on top of the data server', () => {
         const b = await import('./db');
         expect(await b.initDb()).toBe('server');
         expect((await json(server, '/api/db')).rev).toBe(revAfterSeed); // joining did not reseed
-        expect(b.getDb().people.length).toBe(13);
+        expect(b.getDb().people.length).toBe(10);
     });
 
     it('keeps both changes when two clients write at the same time', async () => {
@@ -130,7 +135,7 @@ describe('database on top of the data server', () => {
         expect((await json(server, '/debug/db/people'))[0].name).not.toBe('Never saved');
     });
 
-    it('recreates the demo data when the server was restarted and lost everything', async () => {
+    it('recreates the demo data when a non-persistent server was restarted and lost everything', async () => {
         vi.stubGlobal('fetch', startServer());
         const { initDb, transact, getDb } = await import('./db');
         await initDb();
@@ -140,15 +145,67 @@ describe('database on top of the data server', () => {
         await transact((db) => { db.people[0].name = 'After restart'; });
 
         expect((await json(restarted, '/debug/db/people'))[0].name).toBe('After restart');
-        expect(getDb().people.length).toBe(13);
+        expect(getDb().people.length).toBe(10);
     });
 
-    it('falls back to this browser when no data server answers', async () => {
-        vi.stubGlobal('fetch', () => Promise.reject(new TypeError('offline')));
+    it('falls back to this browser only when the host has no data server at all', async () => {
+        // A static host: /api/db is a 404 page.
+        vi.stubGlobal('fetch', () => Promise.resolve(new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/html' } })));
         const { initDb, getDb, getDbMode } = await import('./db');
         expect(await initDb()).toBe('browser');
         expect(getDbMode()).toBe('browser');
-        expect(getDb().people.length).toBe(13);
+        expect(getDb().people.length).toBe(10);
+    });
+
+    it('does not quietly switch to private browser data when the data server cannot be reached', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.stubGlobal('fetch', () => Promise.reject(new TypeError('network down')));
+            const { initDb, getDbMode } = await import('./db');
+            const attempt = expect(initDb()).rejects.toMatchObject({ code: 'UNAVAILABLE' });
+            await vi.advanceTimersByTimeAsync(10_000); // through the retries
+            await attempt;
+            expect(getDbMode()).toBe('browser'); // nothing connected: the app must not carry on with a private copy
+
+            // Once the server is back, asking again connects to it.
+            vi.stubGlobal('fetch', startServer());
+            expect(await initDb()).toBe('server');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('treats a data server that answers with an error as unreachable, and says what it said', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.stubGlobal('fetch', () => Promise.resolve(new Response(JSON.stringify({ error: 'The data store could not be opened: boom' }), { status: 500, headers: { 'Content-Type': 'application/json' } })));
+            const { initDb } = await import('./db');
+            const attempt = expect(initDb()).rejects.toMatchObject({ code: 'UNAVAILABLE', message: expect.stringContaining('boom') });
+            await vi.advanceTimersByTimeAsync(10_000);
+            await attempt;
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('notices when the data server goes away and comes back', async () => {
+        const server = startServer();
+        vi.stubGlobal('fetch', server);
+        const { initDb, syncDb, isServerReachable, subscribeConnection, getDb } = await import('./db');
+        await initDb();
+        expect(isServerReachable()).toBe(true);
+        const seen: boolean[] = [];
+        subscribeConnection(() => seen.push(isServerReachable()));
+
+        vi.stubGlobal('fetch', () => Promise.reject(new TypeError('network down')));
+        await syncDb();
+        expect(isServerReachable()).toBe(false);
+        expect(getDb().people.length).toBe(10); // still showing the last data it had
+
+        vi.stubGlobal('fetch', server);
+        await syncDb();
+        expect(isServerReachable()).toBe(true);
+        expect(seen).toEqual([false, true]);
     });
 
     it('does not print password hashes in the debug viewer, while the app still reads them from the real endpoint', async () => {
@@ -178,7 +235,7 @@ describe('signing in as someone else sees the latest changes', () => {
         return { db, api };
     };
     const newMeeting = (title: string) => ({
-        title, date: addDays(todayStr(), 2), start: '14:00', end: '15:00', roomId: null, link: 'https://teams.test/j', participantIds: [2],
+        title, date: addDays(todayStr(), 2), start: '14:00', end: '15:00', roomId: null, link: 'https://teams.test/j', participantIds: [3],
         agenda: '', reminder: true, attendanceMethod: 'None' as const, windowMinutes: 15, requireLocation: false, buildingRadius: 100,
     });
 
@@ -187,34 +244,78 @@ describe('signing in as someone else sees the latest changes', () => {
         const anna = await openTab();
         const marcus = await openTab(); // opened before the meeting exists
 
-        await anna.api.signIn('anna.kowalski', DEMO_PASSWORD);
+        await anna.api.signIn('amirta.varshini', DEMO_PASSWORD);
         const made = await anna.api.saveMeeting(newMeeting('Brand new'), { draft: false });
         expect(marcus.db.getDb().meetings.some((m) => m.id === made.id)).toBe(false); // that tab has not heard about it
 
-        await marcus.api.signIn('marcus.lee', DEMO_PASSWORD);
+        await marcus.api.signIn('elzin', DEMO_PASSWORD);
         expect((await marcus.api.listMeetings()).some((m) => m.id === made.id && m.title === 'Brand new')).toBe(true);
     });
 
     it('does not let a stale tab sign in someone whose account was removed meanwhile', async () => {
         vi.stubGlobal('fetch', startServer());
         const admin = await openTab();
-        const stale = await openTab(); // still believes Sofia exists
-        await admin.api.signIn('rahul.verma', DEMO_PASSWORD);
-        await admin.api.removePeople([5]); // Sofia
+        const stale = await openTab(); // still believes Lohieth exists
+        await admin.api.signIn('ashwath', DEMO_PASSWORD);
+        await admin.api.removePeople([6]); // Lohieth hosts nothing, so they can be removed
 
-        expect((await stale.api.signIn('sofia.ricci', DEMO_PASSWORD).catch((e) => e)).code).toBe('UNAUTHENTICATED');
+        expect((await stale.api.signIn('lohieth', DEMO_PASSWORD).catch((e) => e)).code).toBe('UNAUTHENTICATED');
     });
 
     it('catches up by itself when a tab that sat in the background is looked at again', async () => {
         vi.stubGlobal('fetch', startServer());
         const anna = await openTab();
         const marcus = await openTab();
-        await anna.api.signIn('anna.kowalski', DEMO_PASSWORD);
-        await marcus.api.signIn('marcus.lee', DEMO_PASSWORD);
+        await anna.api.signIn('amirta.varshini', DEMO_PASSWORD);
+        await marcus.api.signIn('elzin', DEMO_PASSWORD);
         const made = await anna.api.saveMeeting(newMeeting('While you were away'), { draft: false });
         expect(marcus.db.getDb().meetings.some((m) => m.id === made.id)).toBe(false);
 
         document.dispatchEvent(new Event('visibilitychange'));
         await vi.waitFor(() => expect(marcus.db.getDb().meetings.some((m) => m.id === made.id)).toBe(true));
+    });
+});
+
+describe('a data server that keeps its data in a file', () => {
+    let dir = '';
+    beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'attendx-server-')); });
+    afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+    it('still has the meeting after the server is restarted, and a second device sees it', async () => {
+        const file = join(dir, 'attendx.db');
+
+        // Laptop: the server starts empty, the first client seeds it, the host signs in and publishes a meeting.
+        const before = sqliteStore(file);
+        vi.stubGlobal('fetch', startServer(before));
+        const laptop = await import('./db');
+        await laptop.initDb();
+        const { api } = await import('./client');
+        const { setDevSettings } = await import('./devSettings');
+        setDevSettings({ latency: 0, failRequests: false });
+        await api.signIn('amirta.varshini', DEMO_PASSWORD);
+        const made = await api.saveMeeting({
+            title: 'Survives a restart', date: addDays(todayStr(), 3), start: '11:00', end: '12:00', roomId: null, link: 'https://teams.test/j', participantIds: [3],
+            agenda: '', reminder: true, attendanceMethod: 'None' as const, windowMinutes: 15, requireLocation: false, buildingRadius: 100,
+        }, { draft: false });
+        const revBefore = before.readRev();
+        before.close();
+
+        // The server process is restarted: a new store on the same file, a new handler, nothing in memory.
+        vi.resetModules();
+        const after = sqliteStore(file);
+        const restarted = startServer(after);
+        vi.stubGlobal('fetch', restarted);
+        expect(after.readRev()).toBe(revBefore);
+
+        // Phone: a different client that has never seen this data signs in as the invited person.
+        const phone = await import('./db');
+        expect(await phone.initDb()).toBe('server');
+        expect(after.readRev()).toBe(revBefore); // joining did not reseed over the saved data
+        const phoneApi = (await import('./client')).api;
+        (await import('./devSettings')).setDevSettings({ latency: 0, failRequests: false });
+        await phoneApi.signIn('elzin', DEMO_PASSWORD);
+        const list = await phoneApi.listMeetings();
+        expect(list.some((m) => m.id === made.id && m.title === 'Survives a restart')).toBe(true);
+        after.close();
     });
 });

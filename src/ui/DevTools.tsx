@@ -53,9 +53,9 @@ export function DevTools({ onClose }: { onClose: () => void }) {
                     <Text size="none" fontSize="14" lineHeight="18" fontWeight="600">Demo data</Text>
                     <Text size="none" fontSize="12" lineHeight="18" color="secondary">
                         {getDbMode() === 'server'
-                            ? 'Data is held in memory by the data server (the dev or preview server): shared by every browser that opens the app, and cleared when the server stops. '
-                            : 'No data server was found, so data is stored in this browser and shared by all its tabs. '}
-                        Resetting replaces it with fresh sample meetings dated around today.
+                            ? 'Data is stored by the data server (a SQLite file on the computer that runs it): shared by every browser and device that opens the app, and kept when the server restarts. '
+                            : 'No data server was found, so data is stored in this browser only and is not shared with other devices. '}
+                        Resetting replaces everything with fresh sample meetings dated around today{getDbMode() === 'server' ? ' (the previous data is kept as a backup in the database file)' : ''}.
                     </Text>
                     {getDbMode() === 'server' && <a href="/debug/db" target="_blank" rel="noreferrer">Inspect the database (/debug/db)</a>}
                     <div className="mt-12"><Button caption={ resetting ? 'Resetting...' : 'Reset demo data' } fill="outline" color="critical" isDisabled={ resetting } onClick={ reset } /></div>

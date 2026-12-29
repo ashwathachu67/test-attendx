@@ -1,10 +1,11 @@
-// The database behind the API. Reads are synchronous against a local copy; writes go to the backend (the in-memory data
-// server, or this browser's localStorage as a fallback) with an optimistic revision check, so two tabs, browsers or
-// devices working on the same meeting never overwrite each other. See backends.ts for where the data physically lives.
+// The database behind the API. Reads are synchronous against a local copy; writes go to the backend (the data server,
+// which keeps them in a SQLite file, or this browser's localStorage when the host has no data server) with an optimistic
+// revision check, so two tabs, browsers or devices working on the same meeting never overwrite each other. See
+// backends.ts for where the data physically lives.
 import type { DbState } from '../domain/types';
 import { buildSeed, DB_VERSION } from './seed';
 import { ApiError } from './errors';
-import { createBrowserBackend, createServerBackend } from './backends';
+import { createBrowserBackend, createServerBackend, isNoDataServer } from './backends';
 import type { Backend, Snapshot } from './backends';
 
 interface Loaded { rev: number; state: DbState }
@@ -19,6 +20,15 @@ let stopWatching: (() => void) | null = null;
 let initializing: Promise<Backend['kind']> | null = null;
 let changes = 0;
 const listeners = new Set<() => void>();
+
+// Whether the data server answered the last time we asked. Only meaningful in 'server' mode.
+let reachable = true;
+const connectionListeners = new Set<() => void>();
+function setReachable(value: boolean) {
+    if (reachable === value) return;
+    reachable = value;
+    connectionListeners.forEach((l) => l());
+}
 
 const notify = () => {
     changes += 1;
@@ -35,7 +45,7 @@ function serial<T>(task: () => Promise<T>): Promise<T> {
 
 function watch() {
     stopWatching?.();
-    const stopBackend = backend!.watch(() => { void refresh(); });
+    const stopBackend = backend!.watch(() => { void refresh(); }, setReachable);
     // Browsers slow the timers of tabs nobody is looking at, so a tab left in the background can be minutes behind.
     // Check straight away when it comes back instead of waiting for the next poll.
     const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
@@ -84,30 +94,59 @@ function bootBrowser(): Loaded {
 
 const current = (): Loaded => cache ?? bootBrowser();
 
+const CONNECT_ATTEMPTS = 3;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function connect(): Promise<Backend['kind']> {
+    const server = createServerBackend();
+    let snap: Snapshot | undefined;
+    for (let attempt = 1; !snap; attempt++) {
+        try {
+            snap = await server.load();
+        } catch (e) {
+            // A host with no data server at all (plain static hosting) is the one case for this browser's own storage.
+            if (isNoDataServer(e)) {
+                backend = null;
+                cache = null;
+                bootBrowser();
+                return 'browser';
+            }
+            // The server is there but did not answer (slow Wi-Fi, still starting, restarting). Never swap in private
+            // browser data for that: this device would then quietly show different meetings than everyone else.
+            if (attempt >= CONNECT_ATTEMPTS) throw e;
+            await sleep(500 * attempt);
+        }
+    }
+    backend = server;
+    cache = await seeded(snap);
+    reachable = true;
+    watch();
+    return 'server';
+}
+
 /**
- * Connects to the data server if there is one (the dev and preview servers host it), otherwise falls back to this
- * browser's storage. Call once before rendering; it never rejects.
+ * Connects to the data server (the dev and preview servers host it; it keeps the data in a SQLite file), and falls back to
+ * this browser's storage only when the host has no data server at all. A server that exists but cannot be reached after a
+ * few tries makes this reject with UNAVAILABLE, so the caller can say so and offer a retry (call it again to retry).
  */
 export function initDb(): Promise<Backend['kind']> {
-    initializing ??= (async () => {
-        try {
-            const server = createServerBackend();
-            const snap = await server.load();
-            backend = server;
-            cache = await seeded(snap);
-            watch();
-        } catch {
-            backend = null;
-            cache = null;
-            bootBrowser();
-        }
-        return backend!.kind;
-    })();
+    initializing ??= connect().catch((e) => {
+        initializing = null;
+        throw e;
+    });
     return initializing;
 }
 
-/** Where the data lives right now: "server" (shared in-memory data server) or "browser" (this browser's localStorage). */
+/** Where the data lives right now: "server" (the shared data server) or "browser" (this browser's localStorage). */
 export const getDbMode = (): Backend['kind'] => backend?.kind ?? 'browser';
+
+/** False while the data server cannot be reached; the screen then shows the last data it sent. Always true in "browser" mode. */
+export const isServerReachable = (): boolean => backend?.kind !== 'server' || reachable;
+
+export const subscribeConnection = (l: () => void): (() => void) => {
+    connectionListeners.add(l);
+    return () => connectionListeners.delete(l);
+};
 
 export const getDb = (): DbState => current().state;
 
@@ -117,10 +156,14 @@ function refresh(): Promise<void> {
         if (!backend) return;
         try {
             const snap = await backend.load();
+            setReachable(true);
             if (cache && snap.rev === cache.rev && isValid(snap.state)) return;
             cache = await seeded(snap);
             notify();
-        } catch { /* backend unreachable: keep what we have, the next change check tries again */ }
+        } catch {
+            // Backend unreachable: keep what we have, the next change check tries again.
+            setReachable(false);
+        }
     });
 }
 
